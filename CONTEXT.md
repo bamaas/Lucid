@@ -18,7 +18,9 @@ Domain glossary for LucidVault. Pure terminology — no implementation details.
 
 **Note**: A user-authored markdown file in the vault (not scraped from a URL). Notes can be auto-tagged and get a wiki page copy with tags.
 
-**Inbox Item**: A markdown file in the inbox directory representing a URL to process. May contain optional YAML frontmatter (title, tags). Deleted after successful processing.
+**Inbox Item**: A markdown file in the inbox directory representing a URL to process. May contain optional YAML frontmatter (title, tags). Deleted after successful processing. After a **Failed Scrape** it stays in the inbox and records the number of attempts and the last error in its frontmatter; after 5 failed attempts it is parked in `inbox/failed/`, which is never processed until the user moves it back.
+
+**Failed Scrape**: A scrape that returns an error, a non-success status, or content that is not the page itself (a block or bot-check page, near-empty text, or script code). It produces no Raw Page or Wiki Page and does not mark the URL processed.
 
 ## Processing
 
