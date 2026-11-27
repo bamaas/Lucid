@@ -3,6 +3,7 @@ package scraper
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -227,9 +228,22 @@ func TestScrape_RoutesToYouTube(t *testing.T) {
 	}
 }
 
+// youtubePageMarkdown and articleContent are padded past the 200-char
+// content-check minimum (ADR-032) while keeping their original heading so
+// assertions on the heading text still hold.
+const youtubePageMarkdown = "# YouTube page markdown\n\n" +
+	"This is the HTML page Jina would return for a YouTube watch URL when no " +
+	"Supadata client is configured, long enough to clear the minimum content " +
+	"length check used to detect stub-like scrape results."
+
+const articleContent = "# Article content\n\n" +
+	"This is a long enough paragraph of real prose to clear the minimum " +
+	"content length check used to detect stub-like scrape results, so this " +
+	"test exercises the normal Jina path rather than the junk-content rule."
+
 func TestScrape_YouTubeWithoutClient(t *testing.T) {
 	jinaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, "# YouTube page markdown")
+		_, _ = fmt.Fprint(w, youtubePageMarkdown)
 	}))
 	defer jinaSrv.Close()
 
@@ -240,14 +254,14 @@ func TestScrape_YouTubeWithoutClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.Content != "# YouTube page markdown" {
+	if result.Content != youtubePageMarkdown {
 		t.Errorf("got content %q, want jina fallback", result.Content)
 	}
 }
 
 func TestScrape_NonYouTubeUsesJina(t *testing.T) {
 	jinaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, "# Article content")
+		_, _ = fmt.Fprint(w, articleContent)
 	}))
 	defer jinaSrv.Close()
 
@@ -266,7 +280,7 @@ func TestScrape_NonYouTubeUsesJina(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.Content != "# Article content" {
+	if result.Content != articleContent {
 		t.Errorf("got content %q, want jina content", result.Content)
 	}
 }
@@ -308,5 +322,103 @@ func TestFetchTranscript_Lang(t *testing.T) {
 				t.Errorf("lang query = %q (present=%v), want %q (present=%v)", gotLang, gotSet, tt.wantLang, tt.wantSet)
 			}
 		})
+	}
+}
+
+// TestIssue115_SupadataFailuresWrapErrScrapeFailed pins ADR-032: every
+// Supadata failure path, including an empty transcript, wraps
+// ErrScrapeFailed so cmd/main.go counts it as a scrape attempt rather than
+// writing a stub page.
+func TestIssue115_SupadataFailuresWrapErrScrapeFailed(t *testing.T) {
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+	}{
+		{
+			name: "500",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+			},
+		},
+		{
+			name: "206 transcript unavailable",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(206)
+				_, _ = fmt.Fprint(w, `{"error":{"code":"transcript-unavailable","message":"no transcript"}}`)
+			},
+		},
+		{
+			name: "failed job",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/transcript" {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusAccepted)
+					_ = json.NewEncoder(w).Encode(asyncResponse{JobID: "job-fail"})
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(jobResult{Status: "failed"})
+			},
+		},
+		{
+			name: "empty transcript",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(transcriptResponse{Content: "", Lang: "en"})
+			},
+		},
+		{
+			name: "whitespace-only transcript",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(transcriptResponse{Content: "   \n  ", Lang: "en"})
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(tt.handler)
+			defer srv.Close()
+
+			yt := NewYouTubeClient("test-key")
+			yt.SetBaseURL(srv.URL)
+
+			result, err := yt.FetchTranscript(context.Background(), "https://www.youtube.com/watch?v=abc123")
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if result == nil || result.OK {
+				t.Fatalf("expected OK=false, got %+v", result)
+			}
+			if !errors.Is(err, ErrScrapeFailed) {
+				t.Errorf("errors.Is(err, ErrScrapeFailed) = false; err = %v", err)
+			}
+		})
+	}
+}
+
+// TestFetchTranscript_ShortTranscriptIsOK pins that YouTube transcripts have
+// no length minimum beyond non-empty: a short video legitimately has a short
+// transcript (ADR-032), unlike the 200-char rule applied to Jina web pages.
+func TestFetchTranscript_ShortTranscriptIsOK(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(transcriptResponse{Content: "youtube transcript", Lang: "en"})
+	}))
+	defer srv.Close()
+
+	yt := NewYouTubeClient("test-key")
+	yt.SetBaseURL(srv.URL)
+
+	result, err := yt.FetchTranscript(context.Background(), "https://www.youtube.com/watch?v=short")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !result.OK {
+		t.Fatal("expected OK=true for a short but non-empty transcript")
+	}
+	if result.Content != "youtube transcript" {
+		t.Errorf("got content %q, want %q", result.Content, "youtube transcript")
 	}
 }

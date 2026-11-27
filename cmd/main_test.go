@@ -34,6 +34,15 @@ This is a test summary.
 - Test takeaway
 `
 
+// scrapedContentFixture is a stand-in Jina scrape result, padded past the
+// content check's 200-char minimum (ADR-032) so tests exercise the normal
+// scrape-succeeded path rather than the junk-content rule.
+const scrapedContentFixture = "# Scraped Content\n\n" +
+	"Some content here, long enough to clear the minimum content length " +
+	"check used to detect stub-like scrape results in production. It pads " +
+	"the body with a second sentence so the collapsed-whitespace length " +
+	"comfortably clears the two-hundred character minimum on its own."
+
 func setupTestEnv(t *testing.T) (string, *store.Store, *vault.Vault, *scraper.Scraper, *enrich.Client) {
 	t.Helper()
 
@@ -53,10 +62,11 @@ func setupTestEnv(t *testing.T) (string, *store.Store, *vault.Vault, *scraper.Sc
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	// Test HTTP server for Jina scraper
+	// Test HTTP server for Jina scraper. Padded past the content-check's
+	// 200-char minimum (ADR-032) so a real scrape succeeds here.
 	jinaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		if _, err := w.Write([]byte("# Scraped Content\n\nSome content here.")); err != nil {
+		if _, err := w.Write([]byte(scrapedContentFixture)); err != nil {
 			t.Errorf("w.Write: %v", err)
 		}
 	}))
@@ -245,7 +255,7 @@ func TestProcessInbox_ShutdownStopsProcessing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	jinaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		if _, err := w.Write([]byte("# Scraped Content\n\nSome content.")); err != nil {
+		if _, err := w.Write([]byte(scrapedContentFixture)); err != nil {
 			t.Errorf("w.Write: %v", err)
 		}
 	}))
@@ -794,7 +804,7 @@ func TestProcessInbox_SyncsEdges(t *testing.T) {
 
 	jinaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("# Content"))
+		_, _ = w.Write([]byte(scrapedContentFixture))
 	}))
 	t.Cleanup(jinaServer.Close)
 
