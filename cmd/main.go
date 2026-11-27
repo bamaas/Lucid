@@ -38,6 +38,7 @@ type config struct {
 	enrichRetries     int
 	supadataAPIKey    string
 	supadataLang      string
+	jinaAPIKey        string
 	enrichBaseURL     string
 	forceReEnrich     bool
 	forceReFetch      bool
@@ -141,6 +142,10 @@ func main() {
 
 	// Initialize scraper and enricher
 	sc := scraper.New()
+	sc.SetJinaAPIKey(cfg.jinaAPIKey)
+	if cfg.jinaAPIKey != "" {
+		slog.Info("jina api key configured")
+	}
 	if cfg.supadataAPIKey != "" {
 		yt := scraper.NewYouTubeClient(cfg.supadataAPIKey)
 		yt.SetLang(cfg.supadataLang)
@@ -1009,6 +1014,11 @@ func loadConfig(forceReEnrich, forceReFetch bool) (*config, error) {
 	// keeps Supadata's default (first available track).
 	supadataLang := strings.TrimSpace(os.Getenv("SUPADATA_LANG"))
 
+	// JINA_API_KEY: optional Jina Reader API key, sent as "Authorization:
+	// Bearer <key>" on requests to r.jina.ai. Raises the rate limit above the
+	// keyless ~20 requests/minute. Whitespace-only counts as unset.
+	jinaAPIKey := strings.TrimSpace(os.Getenv("JINA_API_KEY"))
+
 	hygieneInterval := 10
 	if v := os.Getenv("HYGIENE_INTERVAL"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -1052,6 +1062,7 @@ func loadConfig(forceReEnrich, forceReFetch bool) (*config, error) {
 		enrichRetries:     enrichRetries,
 		supadataAPIKey:    supadataAPIKey,
 		supadataLang:      supadataLang,
+		jinaAPIKey:        jinaAPIKey,
 		enrichBaseURL:     enrichBaseURL,
 		forceReEnrich:     forceReEnrich,
 		forceReFetch:      forceReFetch,
