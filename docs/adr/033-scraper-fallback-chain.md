@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (amends ADR-005 "Jina Reader over Custom Scraping"; builds on ADR-032)
+Accepted (amends ADR-005 "Jina Reader over Custom Scraping"; builds on ADR-032; amended by ADR-034: optional Tavily last step)
 
 ## Context
 

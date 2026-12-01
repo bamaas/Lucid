@@ -30,7 +30,7 @@ Domain glossary for LucidVault. Pure terminology — no implementation details.
 
 **Scraping**: Fetching the readable content of a URL. YouTube videos use Supadata transcripts. Web pages go through the **Scrape Chain**.
 
-**Scrape Chain**: The ordered list of sources tried for a web page until one returns real content: the repository README for a GitHub repository, then Jina Reader, then the page itself fetched directly, then the latest Wayback Machine snapshot. Content that fails the check for a **Failed Scrape** moves on to the next source. When every source fails, the scrape is a **Failed Scrape**.
+**Scrape Chain**: The ordered list of sources tried for a web page until one returns real content: the repository README for a GitHub repository, then Jina Reader, then the page itself fetched directly, then the latest Wayback Machine snapshot, then — only when the user has configured it — Tavily's paid extraction. Content that fails the check for a **Failed Scrape** moves on to the next source. When every source fails, the scrape is a **Failed Scrape**.
 
 **Scrape Source**: The step of the Scrape Chain (or Supadata) that produced a page's content.
 
