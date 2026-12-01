@@ -50,6 +50,10 @@ func TestIsGuardedIP(t *testing.T) {
 		{"IPv4 unspecified", "0.0.0.0", true},
 		{"IPv6 unspecified", "::", true},
 
+		{"0.0.0.0/8 (this network) middle", "0.0.0.1", true},
+		{"0.0.0.0/8 (this network) end", "0.255.255.255", true},
+		{"just above 0.0.0.0/8", "1.0.0.0", false},
+
 		{"IPv4 link-local multicast", "224.0.0.1", true},
 		{"just outside the IPv4 link-local multicast block", "224.0.1.0", false},
 		{"IPv6 link-local multicast", "ff02::1", true},

@@ -27,7 +27,7 @@ For non-YouTube URLs, `scraper.Scrape` tries an ordered chain — GitHub README 
 
 - New dependency `github.com/markusmobius/go-trafilatura` (pure Go). ADR-002 holds: `CGO_ENABLED=0` builds and the `FROM scratch` image are unchanged.
 - New outbound hosts: `api.github.com`, the bookmarked site itself (direct fetch), and `web.archive.org`. The direct fetch refuses loopback, private, link-local and unspecified addresses (checked on the resolved IP, including after redirects), so an inbox URL cannot make LucidVault read its own network.
-- Worst case per URL rises from one 30 s Jina call to four steps (up to ~2 minutes) before an item counts a failed attempt. The poll loop is sequential, so a bad cycle is slower, not heavier.
+- Worst case per URL rises from one 30 s Jina call to four steps (up to ~2 minutes, ~2.5 minutes for a GitHub repo-root URL, since Wayback makes two sequential 30 s calls) before an item counts a failed attempt. The poll loop is sequential, so a bad cycle is slower, not heavier.
 - A Wayback result can be an old snapshot of the page. Accepted: an older full page is better than a retry-then-park; the log names the source.
 - `scraper.Result` gains `Source` (`github`, `jina`, `direct`, `wayback`, `supadata`) so tests and the log line can tell which step produced the content.
 - The content check from ADR-032 now also decides when to move on to the next step, so a Jina block page or polyfill falls through to direct fetch or Wayback instead of failing the item.

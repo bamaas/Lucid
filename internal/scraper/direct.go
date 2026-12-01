@@ -21,16 +21,22 @@ const maxDirectRedirects = 5
 
 // isGuardedIP reports whether ip must be refused by the direct-fetch step's
 // address guard (ADR-033 section 4.4): loopback, private (RFC 1918),
-// link-local (unicast or multicast), unspecified, or CGNAT (100.64.0.0/10).
-// An inbox item can be written by an MCP client (ADR-016), so an URL like
-// http://169.254.169.254/ or http://couchdb:5984/ must never be fetched.
+// link-local (unicast or multicast), unspecified, "this network"
+// (0.0.0.0/8), or CGNAT (100.64.0.0/10). An inbox item can be written by an
+// MCP client (ADR-016), so an URL like http://169.254.169.254/ or
+// http://couchdb:5984/ must never be fetched.
 func isGuardedIP(ip net.IP) bool {
 	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
 		return true
 	}
-	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
-		return true // 100.64.0.0/10, CGNAT
+	if ip4 := ip.To4(); ip4 != nil {
+		if ip4[0] == 0 {
+			return true // 0.0.0.0/8, "this network" — no public host lives here
+		}
+		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return true // 100.64.0.0/10, CGNAT
+		}
 	}
 	return false
 }

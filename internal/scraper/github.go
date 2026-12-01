@@ -72,7 +72,7 @@ func (s *Scraper) fetchGitHub(ctx context.Context, targetURL string) (string, er
 		return "", errSkip
 	}
 
-	readmeURL := fmt.Sprintf("%s/repos/%s/%s/readme", s.githubBaseURL, owner, repo)
+	readmeURL := fmt.Sprintf("%s/repos/%s/%s/readme", s.githubBaseURL, url.PathEscape(owner), url.PathEscape(repo))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, readmeURL, nil)
 	if err != nil {
 		return "", fmt.Errorf("creating github request: %w", err)

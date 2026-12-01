@@ -34,8 +34,11 @@ func (s *Scraper) steps() []step {
 // first step whose content passes ADR-032's content check (Source names the
 // step). On any failure — transport error, non-200 status, a 200 whose body
 // isn't real content, or every step failing — it returns a non-nil *Result
-// with OK=false and an error wrapping ErrScrapeFailed. It never falls back
-// to a stub, and it never retries; the caller (cmd/main.go) owns that.
+// with OK=false and an error wrapping ErrScrapeFailed, except when ctx is
+// canceled or times out, where it returns bare ctx.Err() instead so the
+// caller (cmd/main.go) can tell shutdown apart from a real scrape failure
+// and not count it as an attempt. It never falls back to a stub, and it
+// never retries; the caller owns that.
 func (s *Scraper) Scrape(ctx context.Context, targetURL string) (*Result, error) {
 	if s.youtube != nil && IsYouTubeURL(targetURL) {
 		result, err := s.youtube.FetchTranscript(ctx, targetURL)
