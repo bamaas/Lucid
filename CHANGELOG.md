@@ -1,3 +1,9 @@
+## v2.1.1 (2026-12-01)
+
+### Fix
+
+- keep inbox item on failed or junk scrape instead of writing a stub (#118)
+
 ## v2.1.0 (2026-12-01)
 
 ### Feat
