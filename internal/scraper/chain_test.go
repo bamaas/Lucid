@@ -261,8 +261,8 @@ func TestChain_GitHubRepoUsesReadme(t *testing.T) {
 			if result.Source != "github" {
 				t.Errorf("Source = %q, want %q", result.Source, "github")
 			}
-			if !strings.Contains(result.Content, "# owner/repo\n\n") {
-				t.Errorf("Content does not start the exact heading %q (could also match \"# owner/repo.git\" with a loose Contains check):\n%s", "# owner/repo\n\n", result.Content)
+			if !strings.HasPrefix(result.Content, "# owner/repo\n\n") {
+				t.Errorf("Content does not start with the exact heading %q (could also match \"# owner/repo.git\" with a loose Contains check):\n%s", "# owner/repo\n\n", result.Content)
 			}
 			if !strings.Contains(result.Content, readme) {
 				t.Errorf("Content does not contain the README body:\n%s", result.Content)
@@ -351,8 +351,8 @@ func TestChain_GitHubReservedWordAsRepoStillCountsAsRepo(t *testing.T) {
 	if result.Source != "github" {
 		t.Errorf("Source = %q, want %q", result.Source, "github")
 	}
-	if !strings.Contains(result.Content, "# owner/settings\n\n") {
-		t.Errorf("Content does not start the exact heading %q:\n%s", "# owner/settings\n\n", result.Content)
+	if !strings.HasPrefix(result.Content, "# owner/settings\n\n") {
+		t.Errorf("Content does not start with the exact heading %q:\n%s", "# owner/settings\n\n", result.Content)
 	}
 	if n := githubCalls.Load(); n != 1 {
 		t.Errorf("GitHub calls = %d, want 1", n)

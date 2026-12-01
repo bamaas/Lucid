@@ -97,10 +97,9 @@ func TestDirect_RedirectToRefusedAddressIsRefused(t *testing.T) {
 	})
 	bPort := serverB.URL[strings.LastIndex(serverB.URL, ":")+1:]
 
-	serverA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serverA, serverACalls := newCountingServer(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, serverB.URL+"/target", http.StatusFound)
-	}))
-	t.Cleanup(serverA.Close)
+	})
 
 	refuseServerB := func(_ net.IP, port string) bool { return port == bPort }
 	directClient := newDirectClient(refuseServerB)
@@ -129,6 +128,9 @@ func TestDirect_RedirectToRefusedAddressIsRefused(t *testing.T) {
 	}
 	if !strings.Contains(msg, "refused private address") {
 		t.Errorf("error does not contain %q: %q", "refused private address", msg)
+	}
+	if n := serverACalls.Load(); n != 1 {
+		t.Errorf("server A handler hit %d times, want 1 (the refusal must happen on the redirect hop, not the first dial)", n)
 	}
 	if n := serverBCalls.Load(); n != 0 {
 		t.Errorf("server B handler hit %d times, want 0 (its address must be refused before the request lands)", n)
