@@ -16,17 +16,20 @@ type Scraper struct {
 	baseURL        string
 	githubBaseURL  string
 	waybackBaseURL string
+	tavilyBaseURL  string
 	httpClient     *http.Client
 	directClient   *http.Client
 	youtube        *YouTubeClient
 	jinaAPIKey     string
+	tavilyAPIKey   string
 }
 
 // maxResponseBytes limits the size of scrape responses to prevent OOM (10 MB).
 const maxResponseBytes = 10 * 1024 * 1024
 
 // Result is the outcome of a scrape. Source names which chain step produced
-// Content: "github", "jina", "direct", "wayback" or "supadata" (YouTube).
+// Content: "github", "jina", "direct", "wayback", "tavily" or "supadata"
+// (YouTube).
 type Result struct {
 	Content string
 	OK      bool
@@ -38,6 +41,7 @@ func New() *Scraper {
 		baseURL:        "https://r.jina.ai/",
 		githubBaseURL:  "https://api.github.com",
 		waybackBaseURL: "https://web.archive.org",
+		tavilyBaseURL:  "https://api.tavily.com",
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 			Transport: &http.Transport{
@@ -71,6 +75,14 @@ func (s *Scraper) SetYouTubeClient(yt *YouTubeClient) { s.youtube = yt }
 // SetJinaAPIKey sets the Jina Reader API key sent as "Authorization: Bearer
 // <key>" on requests to r.jina.ai. Empty means keyless (~20 requests/minute).
 func (s *Scraper) SetJinaAPIKey(key string) { s.jinaAPIKey = key }
+
+// SetTavilyAPIKey sets the Tavily Extract API key (ADR-034). Empty means the
+// tavily chain step is skipped (returns errSkip) and no request is ever made.
+func (s *Scraper) SetTavilyAPIKey(key string) { s.tavilyAPIKey = key }
+
+// SetTavilyBaseURL overrides the Tavily Extract API endpoint (used in
+// tests). Default: https://api.tavily.com.
+func (s *Scraper) SetTavilyBaseURL(u string) { s.tavilyBaseURL = u }
 
 // fetchJina retrieves targetURL's markdown via Jina Reader. It returns
 // ("", err) on any failure; it never evaluates content quality itself — that

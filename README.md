@@ -28,7 +28,7 @@ your Obsidian vault, ready to query from Claude Code, a browser, or any synced d
 
 ## Features
 
-- **Inbox** - Drop a `.md` file with a URL into `inbox/` and it gets scraped (Jina Reader, with GitHub README, direct extraction and the Wayback Machine as fallbacks), enriched, and added to your vault. Works standalone - no external service required. A URL that can't be scraped stays in the inbox and is retried; after 5 failed attempts it moves to `inbox/failed/` with the last error in its frontmatter.
+- **Inbox** - Drop a `.md` file with a URL into `inbox/` and it gets scraped (Jina Reader, with GitHub README, direct extraction and the Wayback Machine as fallbacks, and, if `TAVILY_API_KEY` is set, Tavily Extract as a final paid try), enriched, and added to your vault. Works standalone - no external service required. A URL that can't be scraped stays in the inbox and is retried; after 5 failed attempts it moves to `inbox/failed/` with the last error in its frontmatter.
 - **Raindrop.io integration** - Optionally connect Raindrop.io to auto-feed bookmarks into the inbox. Backfills all existing bookmarks on first run
 - **YouTube videos** - YouTube URLs are transcribed via [Supadata](https://supadata.ai) and enriched like any other source, so a video becomes a searchable, linkable wiki page
 - **Enrich** - Any OpenAI-compatible LLM endpoint (Ollama Cloud or a self-hosted Ollama) generates a wiki-style summary with key takeaways, tags, and wiki-links to related pages
@@ -88,6 +88,7 @@ Environment variables configure the service. CLI flags control one-off operation
 | `SUPADATA_API_KEY` | No | - | [Supadata](https://supadata.ai) API key for YouTube transcript extraction. When set, YouTube URLs are routed to Supadata instead of the web scraper. |
 | `SUPADATA_LANG` | No | - | Preferred YouTube transcript language (ISO 639-1, e.g. `en`). Without it Supadata returns the first available track, which for videos with auto-translated tracks can be any language. Falls back to an available language when the preferred one does not exist. |
 | `JINA_API_KEY` | No | - | [Jina Reader](https://jina.ai/reader/) API key. Raises the rate limit above the keyless ~20 requests/minute; sent as `Authorization: Bearer`. Leave unset to scrape keyless. |
+| `TAVILY_API_KEY` | No | - | [Tavily](https://tavily.com) API key. When set, Tavily Extract (basic depth, uses Tavily credits) is tried as the last scrape step, only for URLs every free step failed on. Unset = never called. |
 | `HYGIENE_INTERVAL` | No | `10` | Run vault hygiene (broken edge cleanup, index sync, raw/wiki consistency) every Nth poll cycle |
 | `MCP_HTTP_ADDR` | No | - | Serve the MCP server over HTTP in-process with the pipeline (e.g. `:8080`). Empty disables it. See [Exposing MCP over HTTP](#exposing-mcp-over-http). |
 | `MCP_ALLOWED_HOST` | No | `localhost,127.0.0.1` | Comma-separated Host-header allowlist (DNS-rebinding guard). `*` or empty disables the guard - needed in Kubernetes. |
@@ -195,7 +196,7 @@ this up for you.
 | Component | Choice |
 |-----------|--------|
 | Language | Go |
-| Web scraping | Jina Reader, go-trafilatura (direct + Wayback Machine fallback), GitHub README API, Supadata (YouTube) |
+| Web scraping | Jina Reader, go-trafilatura (direct + Wayback Machine fallback), GitHub README API, Supadata (YouTube), Tavily Extract (optional) |
 | LLM | Any OpenAI-compatible endpoint (Ollama Cloud, self-hosted Ollama, ...) |
 | Storage | Obsidian vault (markdown) |
 | State | SQLite (modernc.org/sqlite) |

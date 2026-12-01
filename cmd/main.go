@@ -39,6 +39,7 @@ type config struct {
 	supadataAPIKey    string
 	supadataLang      string
 	jinaAPIKey        string
+	tavilyAPIKey      string
 	enrichBaseURL     string
 	forceReEnrich     bool
 	forceReFetch      bool
@@ -209,13 +210,18 @@ func main() {
 }
 
 // newScraper builds the Scraper used by the pipeline: wires the optional
-// Jina Reader API key (SetJinaAPIKey — never logging the key itself) and,
+// Jina Reader API key (SetJinaAPIKey — never logging the key itself), the
+// optional Tavily Extract last-resort step (SetTavilyAPIKey — ADR-034) and,
 // when configured, the Supadata YouTube transcript client.
 func newScraper(cfg *config) *scraper.Scraper {
 	sc := scraper.New()
 	sc.SetJinaAPIKey(cfg.jinaAPIKey)
 	if cfg.jinaAPIKey != "" {
 		slog.Info("jina api key configured")
+	}
+	sc.SetTavilyAPIKey(cfg.tavilyAPIKey)
+	if cfg.tavilyAPIKey != "" {
+		slog.Info("tavily extract enabled as last scrape step")
 	}
 	if cfg.supadataAPIKey != "" {
 		yt := scraper.NewYouTubeClient(cfg.supadataAPIKey)
@@ -1046,6 +1052,12 @@ func loadConfig(forceReEnrich, forceReFetch bool) (*config, error) {
 	// keyless ~20 requests/minute. Whitespace-only counts as unset.
 	jinaAPIKey := strings.TrimSpace(os.Getenv("JINA_API_KEY"))
 
+	// TAVILY_API_KEY: optional Tavily Extract API key (ADR-034). When set,
+	// Tavily Extract runs as the last step of the scrape chain, after
+	// Wayback, only for URLs every free step failed on. Whitespace-only
+	// counts as unset.
+	tavilyAPIKey := strings.TrimSpace(os.Getenv("TAVILY_API_KEY"))
+
 	hygieneInterval := 10
 	if v := os.Getenv("HYGIENE_INTERVAL"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -1090,6 +1102,7 @@ func loadConfig(forceReEnrich, forceReFetch bool) (*config, error) {
 		supadataAPIKey:    supadataAPIKey,
 		supadataLang:      supadataLang,
 		jinaAPIKey:        jinaAPIKey,
+		tavilyAPIKey:      tavilyAPIKey,
 		enrichBaseURL:     enrichBaseURL,
 		forceReEnrich:     forceReEnrich,
 		forceReFetch:      forceReFetch,

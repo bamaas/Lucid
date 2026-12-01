@@ -18,13 +18,15 @@ type step struct {
 }
 
 // steps returns the fallback chain in order: GitHub README (repo roots
-// only) → Jina Reader → direct fetch → Wayback snapshot.
+// only) → Jina Reader → direct fetch → Wayback snapshot → Tavily Extract
+// (optional, only when a TAVILY_API_KEY is configured; ADR-034).
 func (s *Scraper) steps() []step {
 	return []step{
 		{name: "github", fetch: s.fetchGitHub},
 		{name: "jina", fetch: s.fetchJina},
 		{name: "direct", fetch: s.fetchDirect},
 		{name: "wayback", fetch: s.fetchWayback},
+		{name: "tavily", fetch: s.fetchTavily},
 	}
 }
 
