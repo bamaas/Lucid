@@ -9,3 +9,9 @@ import "errors"
 // (docs/adr/032-scrape-failure-keeps-inbox-item.md); Scrape itself never
 // retries.
 var ErrScrapeFailed = errors.New("scrape failed")
+
+// errSkip marks a chain step (docs/adr/033-scraper-fallback-chain.md) that
+// does not apply to the target URL at all — currently only the GitHub README
+// step, for any URL that is not a GitHub repo root. A skipped step is not
+// listed among the failure reasons in the final ErrScrapeFailed message.
+var errSkip = errors.New("step does not apply to this URL")

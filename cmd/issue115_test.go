@@ -52,6 +52,7 @@ func TestIssue115_ScrapeFailureKeepsInboxItem(t *testing.T) {
 			t.Cleanup(jinaServer.Close)
 			sc := scraper.New()
 			sc.SetBaseURL(jinaServer.URL + "/")
+			offlineScrapeFallbacks(t, sc)
 
 			writeInboxFile(t, tmpDir, "a.md", "https://example.com/a\n")
 
@@ -111,6 +112,7 @@ func TestIssue115_RetryCapMovesToFailed(t *testing.T) {
 	t.Cleanup(jinaServer.Close)
 	sc := scraper.New()
 	sc.SetBaseURL(jinaServer.URL + "/")
+	offlineScrapeFallbacks(t, sc)
 
 	writeInboxFile(t, tmpDir, "a.md", "https://example.com/a\n")
 
@@ -204,6 +206,7 @@ func TestIssue115_ShutdownMidScrapeDoesNotCountAttempt(t *testing.T) {
 	t.Cleanup(jinaServer.Close)
 	sc := scraper.New()
 	sc.SetBaseURL(jinaServer.URL + "/")
+	offlineScrapeFallbacks(t, sc)
 
 	const original = "https://example.com/a\n"
 	writeInboxFile(t, tmpDir, "a.md", original)
@@ -245,6 +248,7 @@ func TestIssue115_CapComparisonParksOnOrAboveCap(t *testing.T) {
 			t.Cleanup(jinaServer.Close)
 			sc := scraper.New()
 			sc.SetBaseURL(jinaServer.URL + "/")
+			offlineScrapeFallbacks(t, sc)
 
 			fixture := fmt.Sprintf("---\nattempts: %d\n---\nhttps://example.com/a\n", tt.initialAttempts)
 			writeInboxFile(t, tmpDir, "a.md", fixture)
@@ -284,6 +288,7 @@ func TestIssue115_ScrapeFailureDoesNotStopCycle(t *testing.T) {
 	t.Cleanup(jinaServer.Close)
 	sc := scraper.New()
 	sc.SetBaseURL(jinaServer.URL + "/")
+	offlineScrapeFallbacks(t, sc)
 
 	writeInboxFile(t, tmpDir, "fail.md", "https://example.com/fail\n")
 	writeInboxFile(t, tmpDir, "ok.md", "https://example.com/ok\n")
@@ -417,6 +422,7 @@ func TestIssue115_MoveToFailedErrorDoesNotStopCycle(t *testing.T) {
 	t.Cleanup(jinaServer.Close)
 	sc := scraper.New()
 	sc.SetBaseURL(jinaServer.URL + "/")
+	offlineScrapeFallbacks(t, sc)
 
 	inboxDir := filepath.Join(tmpDir, "inbox")
 	// A plain file sitting where inbox/failed needs to be created makes
@@ -487,6 +493,7 @@ func TestIssue115_RecordFailureErrorDoesNotStopCycle(t *testing.T) {
 	t.Cleanup(jinaServer.Close)
 	sc := scraper.New()
 	sc.SetBaseURL(jinaServer.URL + "/")
+	offlineScrapeFallbacks(t, sc)
 
 	const original = "https://example.com/fail\n"
 	writeInboxFile(t, tmpDir, "fail.md", original)

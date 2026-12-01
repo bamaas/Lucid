@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (the "fallback to minimal page" consequence is superseded by ADR-032)
+Accepted (the "fallback to minimal page" consequence is superseded by ADR-032; amended by ADR-033: Jina is the main scraper inside a fallback chain that includes custom extraction)
 
 ## Context
 

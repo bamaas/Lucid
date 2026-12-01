@@ -249,10 +249,14 @@ func TestScrape_YouTubeWithoutClient(t *testing.T) {
 
 	sc := New()
 	sc.SetBaseURL(jinaSrv.URL + "/")
+	withOfflineFallbacks(t, sc)
 
 	result, err := sc.Scrape(context.Background(), "https://www.youtube.com/watch?v=abc123")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.Source != "jina" {
+		t.Errorf("Source = %q, want %q", result.Source, "jina")
 	}
 	if result.Content != youtubePageMarkdown {
 		t.Errorf("got content %q, want jina fallback", result.Content)
@@ -272,6 +276,7 @@ func TestScrape_NonYouTubeUsesJina(t *testing.T) {
 
 	sc := New()
 	sc.SetBaseURL(jinaSrv.URL + "/")
+	withOfflineFallbacks(t, sc)
 	yt := NewYouTubeClient("test-key")
 	yt.SetBaseURL(ytSrv.URL)
 	sc.SetYouTubeClient(yt)
@@ -279,6 +284,9 @@ func TestScrape_NonYouTubeUsesJina(t *testing.T) {
 	result, err := sc.Scrape(context.Background(), "https://example.com/article")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.Source != "jina" {
+		t.Errorf("Source = %q, want %q", result.Source, "jina")
 	}
 	if result.Content != articleContent {
 		t.Errorf("got content %q, want jina content", result.Content)

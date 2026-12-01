@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,6 +44,26 @@ const scrapedContentFixture = "# Scraped Content\n\n" +
 	"the body with a second sentence so the collapsed-whitespace length " +
 	"comfortably clears the two-hundred character minimum on its own."
 
+// offlineScrapeFallbacks makes the scraper's non-Jina chain steps (GitHub
+// README, direct fetch, Wayback; ADR-033) fail locally, so a test's Jina stub
+// alone decides the scrape outcome and nothing reaches the real network.
+func offlineScrapeFallbacks(t *testing.T, sc *scraper.Scraper) {
+	t.Helper()
+	notFound := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(notFound.Close)
+	sc.SetGitHubBaseURL(notFound.URL)
+	sc.SetWaybackBaseURL(notFound.URL)
+	sc.SetDirectClient(&http.Client{Transport: failingTransport{}})
+}
+
+// failingTransport is an http.RoundTripper that fails every request without
+// touching the network.
+type failingTransport struct{}
+
+func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("direct fetch disabled in test")
+}
+
 func setupTestEnv(t *testing.T) (string, *store.Store, *vault.Vault, *scraper.Scraper, *enrich.Client) {
 	t.Helper()
 
@@ -74,6 +95,7 @@ func setupTestEnv(t *testing.T) (string, *store.Store, *vault.Vault, *scraper.Sc
 
 	sc := scraper.New()
 	sc.SetBaseURL(jinaServer.URL + "/")
+	offlineScrapeFallbacks(t, sc)
 
 	// Test HTTP server for the Enrichment Backend (OpenAI-compatible)
 	enrichServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -263,6 +285,7 @@ func TestProcessInbox_ShutdownStopsProcessing(t *testing.T) {
 
 	sc := scraper.New()
 	sc.SetBaseURL(jinaServer.URL + "/")
+	offlineScrapeFallbacks(t, sc)
 
 	var ollamaCalls atomic.Int32
 	ollamaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -810,6 +833,7 @@ func TestProcessInbox_SyncsEdges(t *testing.T) {
 
 	sc := scraper.New()
 	sc.SetBaseURL(jinaServer.URL + "/")
+	offlineScrapeFallbacks(t, sc)
 
 	// Enricher returns content WITH wikilinks
 	wikiWithLinks := `---

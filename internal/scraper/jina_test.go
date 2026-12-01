@@ -96,6 +96,7 @@ func TestIssue115_JunkBodyIsNotOK(t *testing.T) {
 
 			sc := New()
 			sc.SetBaseURL(srv.URL + "/")
+			withOfflineFallbacks(t, sc)
 
 			const targetURL = "https://example.com/a"
 			result, err := sc.Scrape(context.Background(), targetURL)
@@ -163,6 +164,7 @@ func TestScrape_ValidContentIsOK(t *testing.T) {
 
 			sc := New()
 			sc.SetBaseURL(srv.URL + "/")
+			withOfflineFallbacks(t, sc)
 
 			result, err := sc.Scrape(context.Background(), "https://example.com/a")
 			if err != nil {
@@ -183,6 +185,7 @@ func TestScrape_FailuresWrapErrScrapeFailed(t *testing.T) {
 		t.Helper()
 		sc := New()
 		sc.SetBaseURL(baseURL)
+		withOfflineFallbacks(t, sc)
 
 		result, err := sc.Scrape(context.Background(), "https://example.com/a")
 		if err == nil {
@@ -249,6 +252,7 @@ func TestScrape_FailuresWrapErrScrapeFailed(t *testing.T) {
 		// from a transport or response failure.
 		sc := New()
 		sc.SetBaseURL("http://example.com/\x7f")
+		withOfflineFallbacks(t, sc)
 
 		result, err := sc.Scrape(context.Background(), "https://example.com/a")
 		if err == nil {
@@ -280,6 +284,7 @@ func TestScrape_FailuresWrapErrScrapeFailed(t *testing.T) {
 
 		sc := New()
 		sc.SetBaseURL(srv.URL + "/")
+		withOfflineFallbacks(t, sc)
 
 		result, err := sc.Scrape(context.Background(), "https://example.com/a")
 		if err == nil {
@@ -306,6 +311,7 @@ func TestScrape_CancelledContext(t *testing.T) {
 
 	sc := New()
 	sc.SetBaseURL(srv.URL + "/")
+	withOfflineFallbacks(t, sc)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -358,6 +364,7 @@ func TestScrape_JinaAPIKeySendsBearer(t *testing.T) {
 
 	sc := New()
 	sc.SetBaseURL(srv.URL + "/")
+	withOfflineFallbacks(t, sc)
 	sc.SetJinaAPIKey("k123")
 
 	if _, err := sc.Scrape(context.Background(), "https://example.com/article"); err != nil {
@@ -386,6 +393,7 @@ func TestScrape_NoJinaAPIKeyNoAuthHeader(t *testing.T) {
 
 			sc := New()
 			sc.SetBaseURL(srv.URL + "/")
+			withOfflineFallbacks(t, sc)
 			tt.setup(sc)
 
 			if _, err := sc.Scrape(context.Background(), "https://example.com/article"); err != nil {
@@ -418,6 +426,7 @@ func TestScrape_JinaAPIKeyNotLeakedOnError(t *testing.T) {
 	sc := New()
 	sc.SetBaseURL(srv.URL + "/")
 	sc.SetJinaAPIKey(key)
+	withOfflineFallbacks(t, sc)
 
 	_, err := sc.Scrape(context.Background(), "https://example.com/article")
 	if err == nil {
