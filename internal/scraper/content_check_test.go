@@ -214,7 +214,10 @@ func TestLooksLikeScriptCode_Fences(t *testing.T) {
 		var b strings.Builder
 		b.WriteString(strings.Repeat("This is ordinary prose about a topic. ", 10))
 		b.WriteString("\n\n```md\n")
-		b.WriteString("~~~\nexample nested fence, not a real close\n~~~\n")
+		// A single, unpaired "~~~" — a paired one would toggle the old
+		// on/off flag back to "in fence" by the time the code lines are
+		// reached, masking the bug this test exists to catch.
+		b.WriteString("~~~\nexample nested fence, not a real close\n")
 		for i := 0; i < 25; i++ {
 			b.WriteString(codeLine(i) + "\n")
 		}
