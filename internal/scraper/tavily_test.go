@@ -373,6 +373,18 @@ func TestTavily_FailedResults(t *testing.T) {
 			},
 			wantReason: "tavily: no content",
 		},
+		{
+			// 3-byte runes, well over both the 200-byte and 200-rune marks: this
+			// is the case a regression to utf8.RuneCountInString-gated byte
+			// slicing (instead of slicing []rune) would still pass.
+			name: "multi-byte failed_results error over 200 runes is truncated to exactly 200 runes",
+			response: map[string]any{
+				"results":        []map[string]any{},
+				"failed_results": []map[string]any{{"url": chainTarget, "error": strings.Repeat("€", 250)}},
+			},
+			wantReason:    "tavily: no content (" + strings.Repeat("€", 200) + ")",
+			wantValidUTF8: true,
+		},
 	}
 
 	for _, tt := range tests {
