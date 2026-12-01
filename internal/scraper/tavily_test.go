@@ -412,8 +412,12 @@ func TestTavily_FailedResults(t *testing.T) {
 				t.Errorf("Tavily calls = %d, want 1", n)
 			}
 			msg := err.Error()
-			if !strings.Contains(msg, tt.wantReason) {
-				t.Errorf("error does not contain %q: %q", tt.wantReason, msg)
+			// HasSuffix, not Contains: tavily is the chain's last step, so its
+			// reason is always the message's exact tail. Contains would let
+			// "tavily: no content ()" (a regressed empty parenthetical) pass
+			// the "no parenthetical" cases.
+			if !strings.HasSuffix(msg, tt.wantReason) {
+				t.Errorf("error does not end with %q: %q", tt.wantReason, msg)
 			}
 			if strings.Contains(msg, strings.Repeat("x", 201)) {
 				t.Errorf("failed_results error not truncated to 200 chars: %q", msg)
