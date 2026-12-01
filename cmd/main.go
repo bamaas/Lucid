@@ -326,6 +326,35 @@ func processInbox(ctx context.Context, sc *scraper.Scraper, en *enrich.Client, d
 				backendUnavailable = true
 				break
 			}
+
+			if ctx.Err() != nil {
+				slog.Info("shutdown requested, stopping processing")
+				stoppedEarly = true
+				break
+			}
+
+			if errors.Is(err, scraper.ErrScrapeFailed) {
+				attempts, recErr := inbox.RecordFailure(item.Path, err.Error())
+				switch {
+				case recErr != nil:
+					slog.Error("failed to record scrape failure", "path", item.Path, "error", recErr)
+				case attempts >= inbox.MaxAttempts:
+					newPath, moveErr := inbox.MoveToFailed(item.Path)
+					if moveErr != nil {
+						slog.Error("failed to move inbox item to inbox/failed", "path", item.Path, "error", moveErr)
+					} else {
+						slog.Warn("scrape failed too often, moved to inbox/failed",
+							"url", item.URL, "attempts", attempts, "path", newPath, "error", err)
+					}
+				default:
+					slog.Warn("scrape failed, will retry next cycle",
+						"url", item.URL, "attempts", attempts, "max", inbox.MaxAttempts, "error", err)
+				}
+				failedPaths[item.Path] = true
+				failed++
+				continue
+			}
+
 			slog.Error("failed to process inbox item", "url", item.URL, "error", err)
 			failedPaths[item.Path] = true
 			failed++
@@ -365,15 +394,15 @@ func processInboxItem(ctx context.Context, item inbox.Item, sc *scraper.Scraper,
 
 	slog.Info("processing inbox item", "title", item.Title, "url", item.URL)
 
-	// Scrape via Jina
+	// Scrape via Jina (or YouTube via Supadata)
 	scrapeResult, err := sc.Scrape(ctx, item.URL)
-	var rawContent string
 	if err != nil || scrapeResult == nil || !scrapeResult.OK {
-		slog.Warn("scrape failed, using fallback", "url", item.URL, "error", err)
-		rawContent = buildFallbackContent(item)
-	} else {
-		rawContent = scrapeResult.Content
+		if err == nil {
+			err = fmt.Errorf("%w: scraper returned no content for %s", scraper.ErrScrapeFailed, item.URL)
+		}
+		return fmt.Errorf("scraping %s: %w", item.URL, err)
 	}
+	rawContent := scrapeResult.Content
 
 	// Write raw file
 	rawFormatted := vault.FormatRawContent(item.Title, item.URL, dateSaved, item.Tags, rawContent)
@@ -591,16 +620,6 @@ func reEnrichBookmark(ctx context.Context, rec store.BookmarkRecord, en *enrich.
 
 	slog.Info("bookmark re-enriched", "title", rec.Title, "wiki", wikiPath)
 	return nil
-}
-
-func buildFallbackContent(item inbox.Item) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n\n", item.Title)
-	fmt.Fprintf(&b, "URL: %s\n\n", item.URL)
-	if len(item.Tags) > 0 {
-		fmt.Fprintf(&b, "Tags: %s\n", strings.Join(item.Tags, ", "))
-	}
-	return b.String()
 }
 
 func processNotes(ctx context.Context, en *enrich.Client, db *store.Store, v *vault.Vault) {

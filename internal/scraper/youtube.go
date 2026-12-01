@@ -39,7 +39,7 @@ type jobResult struct {
 }
 
 const (
-	pollInterval = 1 * time.Second
+	pollInterval    = 1 * time.Second
 	maxPollAttempts = 60
 )
 
@@ -68,8 +68,15 @@ func (yt *YouTubeClient) SetBaseURL(u string) { yt.baseURL = u }
 // preference.
 func (yt *YouTubeClient) SetLang(lang string) { yt.lang = lang }
 
-// FetchTranscript retrieves the transcript for a YouTube video URL.
-// It handles both synchronous (200) and asynchronous (202) responses.
+// FetchTranscript retrieves the transcript for a YouTube video URL. It
+// handles both synchronous (200) and asynchronous (202) responses. Every
+// failure path, including an empty or whitespace-only transcript, returns a
+// non-nil *Result with OK=false. Every such path wraps ErrScrapeFailed
+// (docs/adr/032-scrape-failure-keeps-inbox-item.md) except a context
+// cancellation while polling, which is reported via ctx.Err() instead —
+// processInbox checks that before counting an attempt, so it need not also
+// wrap ErrScrapeFailed. A short but non-empty transcript is left alone,
+// since a short video legitimately has one.
 func (yt *YouTubeClient) FetchTranscript(ctx context.Context, videoURL string) (*Result, error) {
 	endpoint := fmt.Sprintf("%s/v1/transcript?url=%s&text=true", yt.baseURL, url.QueryEscape(videoURL))
 	if yt.lang != "" {
@@ -78,48 +85,51 @@ func (yt *YouTubeClient) FetchTranscript(ctx context.Context, videoURL string) (
 
 	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
-		return &Result{OK: false}, fmt.Errorf("creating supadata request: %w", err)
+		return &Result{OK: false}, fmt.Errorf("%w: creating supadata request: %w", ErrScrapeFailed, err)
 	}
 	req.Header.Set("x-api-key", yt.apiKey)
 
 	resp, err := yt.httpClient.Do(req)
 	if err != nil {
-		return &Result{OK: false}, fmt.Errorf("supadata transcript request for %s: %w", videoURL, err)
+		return &Result{OK: false}, fmt.Errorf("%w: supadata transcript request for %s: %w", ErrScrapeFailed, videoURL, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return &Result{OK: false}, fmt.Errorf("reading supadata response: %w", err)
+		return &Result{OK: false}, fmt.Errorf("%w: reading supadata response: %w", ErrScrapeFailed, err)
 	}
 
 	switch resp.StatusCode {
 	case http.StatusOK:
 		var tr transcriptResponse
 		if err := json.Unmarshal(body, &tr); err != nil {
-			return &Result{OK: false}, fmt.Errorf("parsing supadata response: %w", err)
+			return &Result{OK: false}, fmt.Errorf("%w: parsing supadata response: %w", ErrScrapeFailed, err)
+		}
+		if strings.TrimSpace(tr.Content) == "" {
+			return &Result{OK: false}, fmt.Errorf("%w: empty transcript for %s", ErrScrapeFailed, videoURL)
 		}
 		return &Result{Content: tr.Content, OK: true}, nil
 
 	case http.StatusAccepted:
 		var ar asyncResponse
 		if err := json.Unmarshal(body, &ar); err != nil {
-			return &Result{OK: false}, fmt.Errorf("parsing supadata async response: %w", err)
+			return &Result{OK: false}, fmt.Errorf("%w: parsing supadata async response: %w", ErrScrapeFailed, err)
 		}
 		if ar.JobID == "" {
-			return &Result{OK: false}, fmt.Errorf("supadata returned 202 without jobId")
+			return &Result{OK: false}, fmt.Errorf("%w: supadata returned 202 without jobId", ErrScrapeFailed)
 		}
-		return yt.pollJob(ctx, ar.JobID)
+		return yt.pollJob(ctx, ar.JobID, videoURL)
 
 	case 206:
-		return &Result{OK: false}, fmt.Errorf("supadata: transcript unavailable for %s", videoURL)
+		return &Result{OK: false}, fmt.Errorf("%w: supadata: transcript unavailable for %s", ErrScrapeFailed, videoURL)
 
 	default:
-		return &Result{OK: false}, fmt.Errorf("supadata returned %d for %s: %s", resp.StatusCode, videoURL, string(body))
+		return &Result{OK: false}, fmt.Errorf("%w: supadata returned %d for %s: %s", ErrScrapeFailed, resp.StatusCode, videoURL, string(body))
 	}
 }
 
-func (yt *YouTubeClient) pollJob(ctx context.Context, jobID string) (*Result, error) {
+func (yt *YouTubeClient) pollJob(ctx context.Context, jobID, videoURL string) (*Result, error) {
 	endpoint := fmt.Sprintf("%s/v1/transcript/%s", yt.baseURL, url.PathEscape(jobID))
 
 	// Tolerate transient HTTP errors (5xx, 429) up to a limit before giving up.
@@ -135,19 +145,19 @@ func (yt *YouTubeClient) pollJob(ctx context.Context, jobID string) (*Result, er
 
 		req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 		if err != nil {
-			return &Result{OK: false}, fmt.Errorf("creating poll request: %w", err)
+			return &Result{OK: false}, fmt.Errorf("%w: creating poll request: %w", ErrScrapeFailed, err)
 		}
 		req.Header.Set("x-api-key", yt.apiKey)
 
 		resp, err := yt.httpClient.Do(req)
 		if err != nil {
-			return &Result{OK: false}, fmt.Errorf("polling supadata job %s: %w", jobID, err)
+			return &Result{OK: false}, fmt.Errorf("%w: polling supadata job %s: %w", ErrScrapeFailed, jobID, err)
 		}
 
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 		_ = resp.Body.Close()
 		if err != nil {
-			return &Result{OK: false}, fmt.Errorf("reading poll response: %w", err)
+			return &Result{OK: false}, fmt.Errorf("%w: reading poll response: %w", ErrScrapeFailed, err)
 		}
 
 		if resp.StatusCode != http.StatusOK {
@@ -157,31 +167,34 @@ func (yt *YouTubeClient) pollJob(ctx context.Context, jobID string) (*Result, er
 					continue
 				}
 			}
-			return &Result{OK: false}, fmt.Errorf("supadata poll returned %d for job %s: %s", resp.StatusCode, jobID, string(body))
+			return &Result{OK: false}, fmt.Errorf("%w: supadata poll returned %d for job %s: %s", ErrScrapeFailed, resp.StatusCode, jobID, string(body))
 		}
 
 		var jr jobResult
 		if err := json.Unmarshal(body, &jr); err != nil {
-			return &Result{OK: false}, fmt.Errorf("parsing poll response: %w", err)
+			return &Result{OK: false}, fmt.Errorf("%w: parsing poll response: %w", ErrScrapeFailed, err)
 		}
 
 		switch jr.Status {
 		case "completed":
+			if strings.TrimSpace(jr.Content) == "" {
+				return &Result{OK: false}, fmt.Errorf("%w: empty transcript for %s", ErrScrapeFailed, videoURL)
+			}
 			return &Result{Content: jr.Content, OK: true}, nil
 		case "failed":
 			msg := "unknown error"
 			if jr.Error != nil {
 				msg = jr.Error.Message
 			}
-			return &Result{OK: false}, fmt.Errorf("supadata job %s failed: %s", jobID, msg)
+			return &Result{OK: false}, fmt.Errorf("%w: supadata job %s failed: %s", ErrScrapeFailed, jobID, msg)
 		case "queued", "active":
 			// keep polling
 		default:
-			return &Result{OK: false}, fmt.Errorf("supadata job %s unknown status: %s", jobID, jr.Status)
+			return &Result{OK: false}, fmt.Errorf("%w: supadata job %s unknown status: %s", ErrScrapeFailed, jobID, jr.Status)
 		}
 	}
 
-	return &Result{OK: false}, fmt.Errorf("supadata job %s timed out after %d attempts", jobID, maxPollAttempts)
+	return &Result{OK: false}, fmt.Errorf("%w: supadata job %s timed out after %d attempts", ErrScrapeFailed, jobID, maxPollAttempts)
 }
 
 // IsYouTubeURL reports whether the given URL points to a YouTube video.

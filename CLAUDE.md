@@ -14,6 +14,7 @@ Poll loop (configurable interval)
   ├─ processInbox:
   │    inbox.Scan(vaultPath)              → []Item (reads inbox/*.md)
   │    scraper.Scrape(url)                → markdown content (Jina Reader; YouTube via Supadata)
+  │    on ErrScrapeFailed: inbox.RecordFailure() → attempts++, after 5 inbox.MoveToFailed()
   │    enrich.Enrich(content)             → wiki-style summary (Enrichment Backend)
   │    vault.WriteRaw() + vault.WriteWiki() + vault.UpdateIndex()
   │    store.UpsertBookmark()             → mark processed in SQLite
@@ -52,9 +53,11 @@ docker-compose.yml        — Full stack: LucidVault + LiveSync bridge + CouchDB
 
 - **`inbox.Scan`** — `Scan(vaultPath) ([]Item, error)`. Reads `inbox/*.md` files, parses optional YAML frontmatter (title, tags) and URL.
 - **`inbox.Delete`** — `Delete(path) error`. Removes processed inbox file.
+- **`inbox.RecordFailure`** — `RecordFailure(path, reason) (attempts int, error)`. Increments the inbox item's failed-scrape attempt count and records `last_error` in its frontmatter (ADR-032).
+- **`inbox.MoveToFailed`** — `MoveToFailed(path) (newPath string, error)`. Parks an inbox item in `inbox/failed/` after `inbox.MaxAttempts` failed scrapes (ADR-032).
 - **`raindrop.Client`** — `FetchBookmarks(ctx) ([]Bookmark, error)`. Fetches all bookmarks from Raindrop API.
 - **`raindrop.SyncToInbox`** — `SyncToInbox(bookmarks, db, vaultPath) (int, error)`. Creates inbox files for new URLs (dedup via DB).
-- **`scraper.Scraper`** — `Scrape(ctx, url) (*Result, error)`. Uses Jina Reader; delegates YouTube URLs to `YouTubeClient` (Supadata).
+- **`scraper.Scraper`** — `Scrape(ctx, url) (*Result, error)`. Uses Jina Reader; delegates YouTube URLs to `YouTubeClient` (Supadata). Returns an error wrapping `scraper.ErrScrapeFailed` (and `OK=false`) for an error, non-200, or junk body (too short, block page, script code); never a stub.
 - **`enrich.Client`** — `Enrich(ctx, *EnrichInput) (string, error)`. Calls the Enrichment Backend (any OpenAI-compatible chat completions API) with retry logic. Returns wiki-formatted markdown. `SuggestTags(ctx, *TagInput) ([]string, error)` generates tags for notes. Both return an error wrapping `enrich.ErrBackendUnavailable` when the backend is unusable (bad key, no credits, no such model, unreachable) instead of falling back to a minimal page/`["untagged"]`.
 - **`vault.Vault`** — `WriteRaw()`, `WriteWiki()`, `UpdateIndex()`, `RemoveFromIndex()`, `ScanWikiDir()`, `ScanRawDir()`, `ScanNotesDir()`. Manages file layout and `index.md`.
 - **`store.Store`** — SQLite-backed deduplication and graph. Tracks processed bookmarks (by normalized URL), note content hashes, and wiki-link edges (`GetOutboundEdges`, `GetInboundEdges`, `EdgeCount`, `ExpandGraph`).
@@ -89,6 +92,7 @@ mise run lint:commits          # Check commit message (used by commit-msg hook)
 - **Enrichment Backend retries** — `enrich.Client` has built-in retry with configurable `maxRetries` and `delayMs`. Don't add external retry wrappers. An unavailable backend (`enrich.ErrBackendUnavailable`) is never retried — the pipeline stops the cycle instead.
 - **Inbox is the single entry point** — All URLs flow through `inbox/`. Raindrop is an optional feeder that creates inbox files. No other entry path exists.
 - **Vault index.md** — `vault.UpdateIndex()` appends to `index.md`. Idempotent by slug.
+- **Failed scrapes are never stubbed** — a scrape failure keeps the inbox item (ADR-032); only `ErrScrapeFailed` counts `attempts`.
 
 ## Environment Variables
 

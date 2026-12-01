@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted (the "fallback to minimal page" consequence is superseded by ADR-032)
 
 ## Context
 

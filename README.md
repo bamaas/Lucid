@@ -28,7 +28,7 @@ your Obsidian vault, ready to query from Claude Code, a browser, or any synced d
 
 ## Features
 
-- **Inbox** - Drop a `.md` file with a URL into `inbox/` and it gets scraped, enriched, and added to your vault. Works standalone - no external service required
+- **Inbox** - Drop a `.md` file with a URL into `inbox/` and it gets scraped, enriched, and added to your vault. Works standalone - no external service required. A URL that can't be scraped stays in the inbox and is retried; after 5 failed attempts it moves to `inbox/failed/` with the last error in its frontmatter.
 - **Raindrop.io integration** - Optionally connect Raindrop.io to auto-feed bookmarks into the inbox. Backfills all existing bookmarks on first run
 - **YouTube videos** - YouTube URLs are transcribed via [Supadata](https://supadata.ai) and enriched like any other source, so a video becomes a searchable, linkable wiki page
 - **Enrich** - Any OpenAI-compatible LLM endpoint (Ollama Cloud or a self-hosted Ollama) generates a wiki-style summary with key takeaways, tags, and wiki-links to related pages
@@ -110,6 +110,7 @@ LucidVault creates and manages these directories inside your vault:
 ```text
 vault/
 ├── inbox/        # Drop .md files with URLs here to process them
+│   └── failed/   # Inbox items whose scrape failed 5 times (move back to retry)
 ├── raw/          # Immutable scraped content (don't edit)
 ├── wiki/         # LLM-generated wiki pages (don't edit - overwritten on re-enrichment/note changes)
 ├── notes/        # Your personal notes (yours to write freely; wiki copies are auto-generated)

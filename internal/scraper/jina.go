@@ -47,8 +47,12 @@ func (s *Scraper) SetYouTubeClient(yt *YouTubeClient) { s.youtube = yt }
 // <key>" on requests to r.jina.ai. Empty means keyless (~20 requests/minute).
 func (s *Scraper) SetJinaAPIKey(key string) { s.jinaAPIKey = key }
 
-// Scrape fetches content for a URL. YouTube URLs are routed to Supadata
-// for transcript extraction when a YouTubeClient is configured.
+// Scrape fetches content for a URL. YouTube URLs are routed to Supadata for
+// transcript extraction when a YouTubeClient is configured. On any failure —
+// transport error, non-200 status, or a 200 whose body isn't real page
+// content — it returns a non-nil *Result with OK=false and an error wrapping
+// ErrScrapeFailed (docs/adr/032-scrape-failure-keeps-inbox-item.md). It never
+// falls back to a stub.
 func (s *Scraper) Scrape(ctx context.Context, targetURL string) (*Result, error) {
 	if s.youtube != nil && IsYouTubeURL(targetURL) {
 		return s.youtube.FetchTranscript(ctx, targetURL)
@@ -56,13 +60,13 @@ func (s *Scraper) Scrape(ctx context.Context, targetURL string) (*Result, error)
 
 	u, err := url.Parse(targetURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return nil, fmt.Errorf("scraping %s: invalid URL scheme", targetURL)
+		return &Result{OK: false}, fmt.Errorf("%w: invalid URL scheme for %s", ErrScrapeFailed, targetURL)
 	}
 
 	jinaURL := s.baseURL + targetURL
 	req, err := http.NewRequestWithContext(ctx, "GET", jinaURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("creating jina request: %w", err)
+		return &Result{OK: false}, fmt.Errorf("%w: creating jina request: %w", ErrScrapeFailed, err)
 	}
 	req.Header.Set("Accept", "text/markdown")
 	if s.jinaAPIKey != "" {
@@ -71,18 +75,23 @@ func (s *Scraper) Scrape(ctx context.Context, targetURL string) (*Result, error)
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return &Result{OK: false}, fmt.Errorf("jina scrape of %s: %w", targetURL, err)
+		return &Result{OK: false}, fmt.Errorf("%w: jina scrape of %s: %w", ErrScrapeFailed, targetURL, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return &Result{OK: false}, fmt.Errorf("reading jina response: %w", err)
+		return &Result{OK: false}, fmt.Errorf("%w: reading jina response: %w", ErrScrapeFailed, err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return &Result{OK: false}, fmt.Errorf("jina returned %d for %s", resp.StatusCode, targetURL)
+		return &Result{OK: false}, fmt.Errorf("%w: jina returned %d for %s", ErrScrapeFailed, resp.StatusCode, targetURL)
 	}
 
-	return &Result{Content: string(body), OK: true}, nil
+	content := string(body)
+	if checkErr := checkContent(content); checkErr != nil {
+		return &Result{OK: false}, fmt.Errorf("%w: %w for %s", ErrScrapeFailed, checkErr, targetURL)
+	}
+
+	return &Result{Content: content, OK: true}, nil
 }
