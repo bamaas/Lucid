@@ -1,3 +1,9 @@
+## v2.3.1 (2026-12-01)
+
+### Fix
+
+- **inbox**: handle each inbox item at most once per poll cycle (#121)
+
 ## v2.3.0 (2026-12-01)
 
 ### Feat
