@@ -1,9 +1,17 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"lucidvault/internal/scraper"
 )
 
 const tavilyEnabledLog = "tavily extract enabled as last scrape step"
@@ -70,4 +78,57 @@ func TestNewScraper_TavilyNoKeyNoLog(t *testing.T) {
 	if strings.Contains(logs.String(), tavilyEnabledLog) {
 		t.Errorf("unexpected %q log line for an unset key; log output: %q", tavilyEnabledLog, logs.String())
 	}
+}
+
+// TestNewScraper_WiresTavilyAPIKeyOntoScraper proves the Tavily API key
+// wiring end-to-end: that newScraper's sc.SetTavilyAPIKey(cfg.tavilyAPIKey)
+// call actually reaches the returned *scraper.Scraper, not just that the log
+// line in TestNewScraper_TavilyLogsEnabledWithoutLeakingKey (which is driven
+// directly by cfg.tavilyAPIKey, not by the scraper) fires. Every earlier
+// chain step (jina, github, direct, wayback) is forced to fail so the chain
+// actually reaches Tavily, and the Tavily stub's request is inspected for
+// the Bearer token newScraper should have wired on.
+func TestNewScraper_WiresTavilyAPIKeyOntoScraper(t *testing.T) {
+	const secret = "tvly-secret-wiring-check"
+
+	jina := httptest.NewServer(http.HandlerFunc(statusHandlerFunc(http.StatusInternalServerError)))
+	defer jina.Close()
+	notFound := httptest.NewServer(http.NotFoundHandler())
+	defer notFound.Close()
+
+	var tavilyCalls atomic.Int32
+	var gotAuth string
+	tavily := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tavilyCalls.Add(1)
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"results":[],"failed_results":[]}`)
+	}))
+	defer tavily.Close()
+
+	sc := newScraper(&config{tavilyAPIKey: secret})
+	sc.SetBaseURL(jina.URL + "/")
+	sc.SetGitHubBaseURL(notFound.URL)
+	sc.SetWaybackBaseURL(notFound.URL)
+	sc.SetDirectClient(&http.Client{Transport: failingTransport{}})
+	sc.SetTavilyBaseURL(tavily.URL)
+
+	_, err := sc.Scrape(context.Background(), "https://example.com/article")
+	if err == nil {
+		t.Fatal("Scrape: expected an error (the Tavily stub returns no content), got nil")
+	}
+	if !errors.Is(err, scraper.ErrScrapeFailed) {
+		t.Errorf("errors.Is(err, scraper.ErrScrapeFailed) = false; err = %v", err)
+	}
+	if n := tavilyCalls.Load(); n != 1 {
+		t.Errorf("Tavily calls = %d, want exactly 1 — deleting newScraper's SetTavilyAPIKey call would leave this at 0", n)
+	}
+	if want := "Bearer " + secret; gotAuth != want {
+		t.Errorf("Tavily Authorization = %q, want %q — newScraper must wire cfg.tavilyAPIKey onto the scraper", gotAuth, want)
+	}
+}
+
+// statusHandlerFunc returns a handler that replies with code and no body.
+func statusHandlerFunc(code int) func(http.ResponseWriter, *http.Request) {
+	return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
 }

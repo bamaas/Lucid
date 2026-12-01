@@ -90,8 +90,11 @@ func (s *Scraper) fetchTavily(ctx context.Context, targetURL string) (string, er
 
 	if len(parsed.FailedResults) > 0 && parsed.FailedResults[0].Error != "" {
 		detail := parsed.FailedResults[0].Error
-		if len(detail) > tavilyFailedResultDetailMaxChars {
-			detail = detail[:tavilyFailedResultDetailMaxChars]
+		if runes := []rune(detail); len(runes) > tavilyFailedResultDetailMaxChars {
+			// Truncate on rune boundaries, not bytes: a byte slice could cut
+			// a multi-byte UTF-8 character in half and produce an invalid
+			// error message.
+			detail = string(runes[:tavilyFailedResultDetailMaxChars])
 		}
 		return "", fmt.Errorf("no content (%s)", detail)
 	}
