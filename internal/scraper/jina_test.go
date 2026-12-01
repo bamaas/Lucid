@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -21,16 +22,18 @@ working with long documents or large knowledge bases.
 type authRecord struct {
 	header  string
 	present bool
+	accept  string
 }
 
-// newJinaStub returns a Jina Reader stub that records the Authorization header
-// of the last request it served.
+// newJinaStub returns a Jina Reader stub that records the Authorization and
+// Accept headers of the last request it served.
 func newJinaStub(t *testing.T) (*httptest.Server, *authRecord) {
 	t.Helper()
 	rec := &authRecord{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, rec.present = r.Header["Authorization"]
 		rec.header = r.Header.Get("Authorization")
+		rec.accept = r.Header.Get("Accept")
 		_, _ = fmt.Fprint(w, realisticArticle)
 	}))
 	t.Cleanup(srv.Close)
@@ -49,6 +52,9 @@ func TestScrape_JinaAPIKeySendsBearer(t *testing.T) {
 	}
 	if rec.header != "Bearer k123" {
 		t.Errorf("Authorization = %q, want %q", rec.header, "Bearer k123")
+	}
+	if rec.accept != "text/markdown" {
+		t.Errorf("Accept = %q, want %q", rec.accept, "text/markdown")
 	}
 }
 
@@ -75,6 +81,39 @@ func TestScrape_NoJinaAPIKeyNoAuthHeader(t *testing.T) {
 			if rec.present {
 				t.Errorf("Authorization header present (%q), want none", rec.header)
 			}
+			if rec.accept != "text/markdown" {
+				t.Errorf("Accept = %q, want %q", rec.accept, "text/markdown")
+			}
 		})
+	}
+}
+
+// TestScrape_JinaAPIKeyNotLeakedOnError verifies that a Jina failure (e.g. a
+// 401 for a revoked key) produces a normal scrape error whose message
+// contains the status code but never the key, and that the key never
+// appears in the request URL either.
+func TestScrape_JinaAPIKeyNotLeakedOnError(t *testing.T) {
+	const key = "k123"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.String(), key) {
+			t.Errorf("request URL contains the API key: %q", r.URL.String())
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(srv.Close)
+
+	sc := New()
+	sc.SetBaseURL(srv.URL + "/")
+	sc.SetJinaAPIKey(key)
+
+	_, err := sc.Scrape(context.Background(), "https://example.com/article")
+	if err == nil {
+		t.Fatal("Scrape: expected an error for a 401 response, got nil")
+	}
+	if !strings.Contains(err.Error(), "401") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "401")
+	}
+	if strings.Contains(err.Error(), key) {
+		t.Errorf("error leaks the Jina API key: %q", err.Error())
 	}
 }
