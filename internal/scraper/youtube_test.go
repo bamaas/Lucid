@@ -361,6 +361,21 @@ func TestIssue115_SupadataFailuresWrapErrScrapeFailed(t *testing.T) {
 			},
 		},
 		{
+			// Covers pollJob's completed-branch empty-transcript check,
+			// distinct from the synchronous "empty transcript" case above.
+			name: "completed job with empty transcript",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/transcript" {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusAccepted)
+					_ = json.NewEncoder(w).Encode(asyncResponse{JobID: "job-empty"})
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(jobResult{Status: "completed", Content: ""})
+			},
+		},
+		{
 			name: "empty transcript",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -372,6 +387,83 @@ func TestIssue115_SupadataFailuresWrapErrScrapeFailed(t *testing.T) {
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(transcriptResponse{Content: "   \n  ", Lang: "en"})
+			},
+		},
+		{
+			name: "200 with malformed JSON body",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = fmt.Fprint(w, "{not valid json")
+			},
+		},
+		{
+			name: "202 with malformed JSON body",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = fmt.Fprint(w, "{not valid json")
+			},
+		},
+		{
+			name: "202 missing jobId",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusAccepted)
+				_ = json.NewEncoder(w).Encode(asyncResponse{JobID: ""})
+			},
+		},
+		{
+			// Non-transient: a single 404 on the poll endpoint is returned
+			// immediately, not retried.
+			name: "poll returning 404",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/transcript" {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusAccepted)
+					_ = json.NewEncoder(w).Encode(asyncResponse{JobID: "job-poll-404"})
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+			},
+		},
+		{
+			// Transient (5xx) poll errors are tolerated up to
+			// maxTransientErrors (3); the 4th in a row exhausts the
+			// allowance and the job is reported as failed.
+			name: "poll exhausts transient-error retries",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/transcript" {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusAccepted)
+					_ = json.NewEncoder(w).Encode(asyncResponse{JobID: "job-poll-transient"})
+					return
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+			},
+		},
+		{
+			name: "poll returning malformed JSON",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/transcript" {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusAccepted)
+					_ = json.NewEncoder(w).Encode(asyncResponse{JobID: "job-poll-badjson"})
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = fmt.Fprint(w, "{not valid json")
+			},
+		},
+		{
+			name: "poll returning unknown job status",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/transcript" {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusAccepted)
+					_ = json.NewEncoder(w).Encode(asyncResponse{JobID: "job-poll-unknown-status"})
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(jobResult{Status: "mysterious-status"})
 			},
 		},
 	}

@@ -39,33 +39,50 @@ func TestIssue115_JunkBodyIsNotOK(t *testing.T) {
 	scriptBody := strings.Join(scriptLines, "\n")
 
 	tests := []struct {
-		name string
-		body string
+		name       string
+		body       string
+		wantReason string // substring of content_check.go's reason text
 	}{
-		{"empty body", ""},
-		{"whitespace only", "   \n\n\t  "},
-		{"short stub", "# Title\n\nshort"},
+		{"empty body", "", "content too short"},
+		{"whitespace only", "   \n\n\t  ", "content too short"},
+		{"short stub", "# Title\n\nshort", "content too short"},
 		{
+			// This body is under minContentChars (200), so rule 1 ("too
+			// short") fires before rule 2 ever checks for a block marker.
 			"reddit block page",
 			"You've been blocked by network security.\n\nTo continue, log in to your Reddit account or use your developer token",
+			"content too short",
+		},
+		{
+			// Padded above the 200-char floor (but below the 2000-char
+			// block-marker cap) so rule 2 actually fires: the "reddit block
+			// page" case above never reaches the marker check because its
+			// body is too short on its own.
+			"reddit block page padded above the length floor",
+			padTo("You've been blocked by network security.\n\nTo continue, log in to your Reddit account or use your developer token", 400),
+			`block page detected ("blocked by network security")`,
 		},
 		{
 			"cloudflare interstitial padded to ~800 chars",
 			padTo("Just a moment...\n\nEnable JavaScript and cookies to continue", 800),
+			`block page detected ("just a moment")`,
 		},
 		{
 			"vercel security checkpoint",
 			padTo("Vercel Security Checkpoint\n\nVerifying you are human before granting access.", 600),
+			`block page detected ("vercel security checkpoint")`,
 		},
 		{
 			"captcha page ~500 chars",
 			padTo("Please complete the CAPTCHA to prove you are not a robot.", 500),
+			`block page detected ("captcha")`,
 		},
 		{
 			"jina 403 warning header ~300 chars",
 			padTo("Warning: Target URL returned error 403: Forbidden", 300),
+			`block page detected ("target url returned error")`,
 		},
-		{"40 lines of unfenced javascript", scriptBody},
+		{"40 lines of unfenced javascript", scriptBody, "content looks like script code"},
 	}
 
 	for _, tt := range tests {
@@ -79,7 +96,8 @@ func TestIssue115_JunkBodyIsNotOK(t *testing.T) {
 			sc := New()
 			sc.SetBaseURL(srv.URL + "/")
 
-			result, err := sc.Scrape(context.Background(), "https://example.com/a")
+			const targetURL = "https://example.com/a"
+			result, err := sc.Scrape(context.Background(), targetURL)
 			if err == nil {
 				t.Fatal("expected error")
 			}
@@ -88,6 +106,12 @@ func TestIssue115_JunkBodyIsNotOK(t *testing.T) {
 			}
 			if !errors.Is(err, ErrScrapeFailed) {
 				t.Errorf("errors.Is(err, ErrScrapeFailed) = false; err = %v", err)
+			}
+			if !strings.Contains(err.Error(), tt.wantReason) {
+				t.Errorf("expected error to contain %q, got %q", tt.wantReason, err.Error())
+			}
+			if !strings.Contains(err.Error(), targetURL) {
+				t.Errorf("expected error to name the scraped URL %q, got %q", targetURL, err.Error())
 			}
 		})
 	}
@@ -200,6 +224,62 @@ func TestScrape_FailuresWrapErrScrapeFailed(t *testing.T) {
 			t.Errorf("errors.Is(err, ErrScrapeFailed) = false; err = %v", err)
 		}
 	})
+
+	t.Run("request build error", func(t *testing.T) {
+		// targetURL alone parses fine (passes the scheme check), but
+		// appending it to a baseURL containing a raw control character makes
+		// the combined jinaURL fail url.Parse inside
+		// http.NewRequestWithContext — "net/url: invalid control character
+		// in URL" — exercising the request-creation error path distinct
+		// from a transport or response failure.
+		sc := New()
+		sc.SetBaseURL("http://example.com/\x7f")
+
+		result, err := sc.Scrape(context.Background(), "https://example.com/a")
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		if result == nil || result.OK {
+			t.Fatalf("expected OK=false, got %+v", result)
+		}
+		if !errors.Is(err, ErrScrapeFailed) {
+			t.Errorf("errors.Is(err, ErrScrapeFailed) = false; err = %v", err)
+		}
+		if !strings.Contains(err.Error(), "creating jina request") {
+			t.Errorf("expected error to mention request creation, got %q", err.Error())
+		}
+	})
+
+	t.Run("body read error", func(t *testing.T) {
+		// A Content-Length that promises more bytes than are actually
+		// written, followed by the handler returning (which closes the
+		// connection), makes io.ReadAll(resp.Body) fail with "unexpected
+		// EOF" after a 200 status — exercising the response-body-read error
+		// path distinct from the transport (Do) and status-code paths.
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "1000000")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("short body, far less than the declared Content-Length"))
+		}))
+		defer srv.Close()
+
+		sc := New()
+		sc.SetBaseURL(srv.URL + "/")
+
+		result, err := sc.Scrape(context.Background(), "https://example.com/a")
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		if result == nil || result.OK {
+			t.Fatalf("expected OK=false, got %+v", result)
+		}
+		if !errors.Is(err, ErrScrapeFailed) {
+			t.Errorf("errors.Is(err, ErrScrapeFailed) = false; err = %v", err)
+		}
+		if !strings.Contains(err.Error(), "reading jina response") {
+			t.Errorf("expected error to mention reading the response, got %q", err.Error())
+		}
+	})
 }
 
 func TestScrape_CancelledContext(t *testing.T) {
@@ -215,11 +295,14 @@ func TestScrape_CancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := sc.Scrape(ctx, "https://example.com/a")
+	result, err := sc.Scrape(ctx, "https://example.com/a")
 	if err == nil {
 		t.Fatal("expected error")
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("errors.Is(err, context.Canceled) = false; err = %v", err)
+	}
+	if result == nil || result.OK {
+		t.Fatalf("expected a non-nil result with OK=false, got %+v", result)
 	}
 }
