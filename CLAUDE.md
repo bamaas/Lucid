@@ -85,7 +85,7 @@ mise run lint:commits          # Check commit message (used by commit-msg hook)
 ## Common Gotchas
 
 - **Pure-Go SQLite** — Uses `modernc.org/sqlite` (no CGO). Don't import `mattn/go-sqlite3`. Build tags for CGO will break the build.
-- **Jina Reader rate limits** — Scraper makes HTTP calls to `r.jina.ai`. Respect rate limits; the poll interval naturally throttles.
+- **Jina Reader rate limits** — Scraper makes HTTP calls to `r.jina.ai`. Respect rate limits; the poll interval naturally throttles. Set `JINA_API_KEY` for a higher limit.
 - **Enrichment Backend retries** — `enrich.Client` has built-in retry with configurable `maxRetries` and `delayMs`. Don't add external retry wrappers. An unavailable backend (`enrich.ErrBackendUnavailable`) is never retried — the pipeline stops the cycle instead.
 - **Inbox is the single entry point** — All URLs flow through `inbox/`. Raindrop is an optional feeder that creates inbox files. No other entry path exists.
 - **Vault index.md** — `vault.UpdateIndex()` appends to `index.md`. Idempotent by slug.
@@ -99,6 +99,7 @@ mise run lint:commits          # Check commit message (used by commit-msg hook)
 - `RAINDROP_ACCESS_TOKEN` — (optional) Enables Raindrop.io as an inbox feeder
 - `SUPADATA_API_KEY` — (optional) Supadata API key for YouTube transcript extraction
 - `SUPADATA_LANG` — (optional, default: empty) Preferred YouTube transcript language (ISO 639-1), sent as `lang` to Supadata via `YouTubeClient.SetLang`. Empty sends no preference (Supadata returns its first track).
+- `JINA_API_KEY` — (optional, default: empty) Jina Reader API key, sent as Authorization: Bearer to r.jina.ai via Scraper.SetJinaAPIKey. Empty scrapes keyless (~20 RPM). Trimmed; whitespace-only is unset.
 - `HYGIENE_INTERVAL` — (optional, default: 10) Run vault hygiene every Nth poll cycle
 - `MCP_HTTP_ADDR` — (optional, default: empty/off) Serve the MCP server over HTTP in-process with the pipeline (e.g. `:8080`), sharing the same `*store.Store` and `*vault.Vault`. The MCP server can run in-process — no second container or process — which keeps SQLite writes safe.
 - `MCP_ALLOWED_HOST` — (optional, default: `localhost,127.0.0.1`) Comma-separated Host-header allowlist for the in-process MCP server; `*` or empty disables the guard (for Kubernetes ClusterIP + NetworkPolicy)
