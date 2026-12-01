@@ -1,3 +1,9 @@
+## v2.2.0 (2026-12-01)
+
+### Feat
+
+- scraper fallback chain (GitHub README, direct + go-trafilatura, Wayback) (#119)
+
 ## v2.1.1 (2026-12-01)
 
 ### Fix
