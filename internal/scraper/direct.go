@@ -35,15 +35,23 @@ func isGuardedIP(ip net.IP) bool {
 	return false
 }
 
-// defaultDirectClient builds the direct-fetch step's client. The guard runs
-// in the dialer's Control callback, which fires after DNS resolution but
-// before the connection is made, so it also covers redirects and a public
-// hostname that resolves to a private IP.
-func defaultDirectClient() *http.Client {
+// newDirectClient builds the direct-fetch step's client, refusing a dial
+// address whenever refuse returns true for its resolved IP and port. The
+// guard runs in the dialer's Control callback, which fires after DNS
+// resolution but before the connection is made, so it also covers redirects
+// and a public hostname that resolves to a private IP. Redirects are capped
+// at maxDirectRedirects.
+//
+// refuse takes the port as well as the IP so tests can tell apart two
+// httptest servers that both listen on 127.0.0.1 (every address in
+// 127.0.0.0/8 is loopback on Linux, so IP alone can't distinguish them);
+// defaultDirectClient ignores the port and defers to the production guard,
+// isGuardedIP.
+func newDirectClient(refuse func(ip net.IP, port string) bool) *http.Client {
 	dialer := &net.Dialer{
 		Timeout: 10 * time.Second,
 		Control: func(_, address string, _ syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
+			host, port, err := net.SplitHostPort(address)
 			if err != nil {
 				return fmt.Errorf("parsing dial address %q: %w", address, err)
 			}
@@ -51,7 +59,7 @@ func defaultDirectClient() *http.Client {
 			if ip == nil {
 				return fmt.Errorf("resolved non-IP dial address %q", host)
 			}
-			if isGuardedIP(ip) {
+			if refuse(ip, port) {
 				return fmt.Errorf("refused private address %s", ip)
 			}
 			return nil
@@ -72,6 +80,12 @@ func defaultDirectClient() *http.Client {
 			return nil
 		},
 	}
+}
+
+// defaultDirectClient builds the production direct-fetch client, guarded by
+// isGuardedIP (ADR-033 section 4.4).
+func defaultDirectClient() *http.Client {
+	return newDirectClient(func(ip net.IP, _ string) bool { return isGuardedIP(ip) })
 }
 
 // fetchDirect GETs targetURL directly and extracts its main content with

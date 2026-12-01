@@ -164,6 +164,7 @@ func TestScrape_ValidContentIsOK(t *testing.T) {
 
 			sc := New()
 			sc.SetBaseURL(srv.URL + "/")
+			withOfflineFallbacks(t, sc)
 
 			result, err := sc.Scrape(context.Background(), "https://example.com/a")
 			if err != nil {
@@ -363,6 +364,7 @@ func TestScrape_JinaAPIKeySendsBearer(t *testing.T) {
 
 	sc := New()
 	sc.SetBaseURL(srv.URL + "/")
+	withOfflineFallbacks(t, sc)
 	sc.SetJinaAPIKey("k123")
 
 	if _, err := sc.Scrape(context.Background(), "https://example.com/article"); err != nil {
@@ -391,6 +393,7 @@ func TestScrape_NoJinaAPIKeyNoAuthHeader(t *testing.T) {
 
 			sc := New()
 			sc.SetBaseURL(srv.URL + "/")
+			withOfflineFallbacks(t, sc)
 			tt.setup(sc)
 
 			if _, err := sc.Scrape(context.Background(), "https://example.com/article"); err != nil {

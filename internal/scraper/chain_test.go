@@ -261,8 +261,8 @@ func TestChain_GitHubRepoUsesReadme(t *testing.T) {
 			if result.Source != "github" {
 				t.Errorf("Source = %q, want %q", result.Source, "github")
 			}
-			if !strings.Contains(result.Content, "# owner/repo") {
-				t.Errorf("Content does not name the repo with %q:\n%s", "# owner/repo", result.Content)
+			if !strings.Contains(result.Content, "# owner/repo\n\n") {
+				t.Errorf("Content does not start the exact heading %q (could also match \"# owner/repo.git\" with a loose Contains check):\n%s", "# owner/repo\n\n", result.Content)
 			}
 			if !strings.Contains(result.Content, readme) {
 				t.Errorf("Content does not contain the README body:\n%s", result.Content)
@@ -282,10 +282,13 @@ func TestChain_GitHubNonRepoURLSkipsGitHub(t *testing.T) {
 		"https://github.com/owner/repo/issues/1",
 		"https://github.com/owner/repo/blob/main/README.md",
 		"https://github.com/orgs/x",
+		"https://github.com/Orgs/x", // uppercase reserved owner; owner check lowercases first
 		"https://github.com/topics/go",
 		"https://github.com/marketplace/actions",
 		"https://github.com/owner",
 		"https://github.com/",
+		"https://github.com/owner/.git",  // repo becomes "" after stripping the .git suffix
+		"https://github.com/owner//repo", // double slash: path splits into 3 segments, not 2
 		"https://gist.github.com/owner/abc123",
 		"https://example.com/owner/repo",
 	}
@@ -314,6 +317,48 @@ func TestChain_GitHubNonRepoURLSkipsGitHub(t *testing.T) {
 				t.Errorf("Jina calls = %d, want 1", n)
 			}
 		})
+	}
+}
+
+// TestChain_GitHubReservedWordAsRepoStillCountsAsRepo proves that a reserved
+// word like "settings" is only checked in the owner position (github.go's
+// githubReservedSegments), not the repo position — a user can genuinely own
+// a repo literally named "settings", and github.com/owner/settings must
+// still be treated as a repo root.
+func TestChain_GitHubReservedWordAsRepoStillCountsAsRepo(t *testing.T) {
+	readme := paddedArticle(400, "This repo happens to be named settings.")
+
+	github, githubCalls := newCountingServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/owner/settings/readme" {
+			t.Errorf("GitHub path = %q, want %q", r.URL.Path, "/repos/owner/settings/readme")
+		}
+		_, _ = io.WriteString(w, readme)
+	})
+	jina, jinaCalls := newCountingServer(t, bodyHandler(realisticArticle))
+
+	sc := New()
+	sc.SetBaseURL(jina.URL + "/")
+	withOfflineFallbacks(t, sc)
+	sc.SetGitHubBaseURL(github.URL)
+
+	result, err := sc.Scrape(context.Background(), "https://github.com/owner/settings")
+	if err != nil {
+		t.Fatalf("Scrape: %v", err)
+	}
+	if !result.OK {
+		t.Fatalf("OK = false, want true: %+v", result)
+	}
+	if result.Source != "github" {
+		t.Errorf("Source = %q, want %q", result.Source, "github")
+	}
+	if !strings.Contains(result.Content, "# owner/settings\n\n") {
+		t.Errorf("Content does not start the exact heading %q:\n%s", "# owner/settings\n\n", result.Content)
+	}
+	if n := githubCalls.Load(); n != 1 {
+		t.Errorf("GitHub calls = %d, want 1", n)
+	}
+	if n := jinaCalls.Load(); n != 0 {
+		t.Errorf("Jina calls = %d, want 0 after the GitHub README succeeded", n)
 	}
 }
 
@@ -394,6 +439,9 @@ func TestChain_JinaJunkFallsToDirect(t *testing.T) {
 			if result.Source != "direct" {
 				t.Errorf("Source = %q, want %q", result.Source, "direct")
 			}
+			if !strings.HasPrefix(result.Content, "# Field Notes on Sourdough\n\n") {
+				t.Errorf("Content does not start with the extracted title heading %q:\n%s", "# Field Notes on Sourdough\n\n", result.Content)
+			}
 			if !strings.Contains(result.Content, articleSentence) {
 				t.Errorf("Content does not contain the article sentence %q:\n%s", articleSentence, result.Content)
 			}
@@ -407,6 +455,47 @@ func TestChain_JinaJunkFallsToDirect(t *testing.T) {
 				t.Errorf("Wayback calls = %d, want 0 after the direct fetch succeeded", n)
 			}
 		})
+	}
+}
+
+// TestChain_DirectEmptyExtractionFallsToWayback covers the plan's own
+// example (docs/plans/plan-scraper-fallback-chain.md "Edge cases"): a 200
+// HTML response that go-trafilatura extracts no real text from (a bot-check
+// shell page with no title and no prose, just a script-loaded root div) is
+// not "no error", it's the direct step's own failure reason, and the chain
+// must still fall through to Wayback.
+func TestChain_DirectEmptyExtractionFallsToWayback(t *testing.T) {
+	const emptyShellHTML = `<!DOCTYPE html>
+<html><head></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>`
+
+	jina, _ := newCountingServer(t, bodyHandler("You've been blocked by network security.\n\nTo continue, log in to your Reddit account or use your developer token"))
+	wayback, waybackCalls := newCountingServer(t, waybackHandler(t, chainTarget, cdxSnapshotJSON, articleHTML))
+	direct, directCalls := newDirectStub(t, http.StatusOK, "text/html; charset=utf-8", emptyShellHTML)
+
+	sc := New()
+	sc.SetBaseURL(jina.URL + "/")
+	withOfflineFallbacks(t, sc)
+	sc.SetWaybackBaseURL(wayback.URL)
+	sc.SetDirectClient(direct)
+
+	result, err := sc.Scrape(context.Background(), chainTarget)
+	if err != nil {
+		t.Fatalf("Scrape: %v", err)
+	}
+	if !result.OK {
+		t.Fatalf("OK = false, want true: %+v", result)
+	}
+	if result.Source != "wayback" {
+		t.Errorf("Source = %q, want %q", result.Source, "wayback")
+	}
+	if strings.Contains(result.Content, "direct:") {
+		t.Errorf("Content leaks the failed direct step's reason into a success result:\n%s", result.Content)
+	}
+	if n := directCalls.Load(); n != 1 {
+		t.Errorf("direct calls = %d, want 1", n)
+	}
+	if n := waybackCalls.Load(); n != 2 {
+		t.Errorf("Wayback calls = %d, want 2 (CDX query + snapshot)", n)
 	}
 }
 
@@ -430,6 +519,9 @@ func TestChain_DirectFailureFallsToWayback(t *testing.T) {
 	}
 	if result.Source != "wayback" {
 		t.Errorf("Source = %q, want %q", result.Source, "wayback")
+	}
+	if !strings.HasPrefix(result.Content, "# Field Notes on Sourdough\n\n") {
+		t.Errorf("Content does not start with the extracted title heading %q:\n%s", "# Field Notes on Sourdough\n\n", result.Content)
 	}
 	if !strings.Contains(result.Content, articleSentence) {
 		t.Errorf("Content does not contain the article sentence %q:\n%s", articleSentence, result.Content)
@@ -483,6 +575,12 @@ func TestChain_AllFailListsEveryStep(t *testing.T) {
 			wantReasons: []string{"jina:", "direct:", "wayback: no snapshot"},
 		},
 		{
+			name:        "CDX last row has no fields",
+			target:      chainTarget,
+			wayback:     bodyHandler(`[["timestamp"],[]]`),
+			wantReasons: []string{"jina:", "direct:", "wayback: no snapshot"},
+		},
+		{
 			name:   "snapshot non-200",
 			target: chainTarget,
 			wayback: func(w http.ResponseWriter, r *http.Request) {
@@ -493,6 +591,34 @@ func TestChain_AllFailListsEveryStep(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 			},
 			wantReasons: []string{"jina:", "direct:", "wayback:", "snapshot HTTP 404"},
+		},
+		{
+			name:   "snapshot non-HTML content type",
+			target: chainTarget,
+			wayback: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/cdx/search/cdx" {
+					_, _ = io.WriteString(w, cdxSnapshotJSON)
+					return
+				}
+				w.Header().Set("Content-Type", "application/pdf")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, "%PDF-1.7 "+strings.Repeat("binary ", 50))
+			},
+			wantReasons: []string{"jina:", "direct:", "wayback:", "not HTML"},
+		},
+		{
+			name:   "snapshot is HTML but extracts nothing",
+			target: chainTarget,
+			wayback: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/cdx/search/cdx" {
+					_, _ = io.WriteString(w, cdxSnapshotJSON)
+					return
+				}
+				w.Header().Set("Content-Type", "text/html")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, `<!DOCTYPE html><html><head></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>`)
+			},
+			wantReasons: []string{"jina:", "direct:", "wayback:", "no content extracted"},
 		},
 		{
 			name:        "GitHub repo root lists the github step too",
@@ -553,6 +679,73 @@ func TestChain_AllFailListsEveryStep(t *testing.T) {
 				t.Errorf("github reason listed after jina: %q", msg)
 			}
 		})
+	}
+}
+
+// TestChain_WaybackCDXTransportErrorIsNoSnapshot covers the CDX request's
+// own transport-error path (wayback.go's waybackSnapshotTimestamp: a
+// non-nil error from httpClient.Do, not a bad status or body), by pointing
+// SetWaybackBaseURL at a server that is already closed.
+func TestChain_WaybackCDXTransportErrorIsNoSnapshot(t *testing.T) {
+	closedWayback := httptest.NewServer(http.NotFoundHandler())
+	closedWayback.Close()
+
+	jina, _ := newCountingServer(t, statusHandler(http.StatusInternalServerError))
+	direct, _ := newDirectStub(t, http.StatusForbidden, "text/html", "<html><body>Forbidden</body></html>")
+
+	sc := New()
+	sc.SetBaseURL(jina.URL + "/")
+	sc.SetDirectClient(direct)
+	sc.SetWaybackBaseURL(closedWayback.URL)
+
+	result, err := sc.Scrape(context.Background(), chainTarget)
+	if err == nil {
+		t.Fatal("Scrape: expected an error, got nil")
+	}
+	if result == nil || result.OK {
+		t.Fatalf("result = %+v, want non-nil with OK=false", result)
+	}
+	if !errors.Is(err, ErrScrapeFailed) {
+		t.Errorf("errors.Is(err, ErrScrapeFailed) = false; err = %v", err)
+	}
+	if !strings.Contains(err.Error(), "wayback: no snapshot") {
+		t.Errorf("error does not contain %q: %q", "wayback: no snapshot", err.Error())
+	}
+}
+
+// TestChain_WaybackUsesLastCDXRow proves the chain picks the LAST CDX row's
+// timestamp, not the first, when the CDX API returns more than one
+// snapshot row. waybackHandler fails the test if the snapshot request hits
+// any path other than /web/<waybackTimestamp>id_/<target>, so this test
+// would fail if the chain used the earlier "20200101000000" row instead.
+func TestChain_WaybackUsesLastCDXRow(t *testing.T) {
+	cdxMultiRow := `[["timestamp"],["20200101000000"],["` + waybackTimestamp + `"]]`
+
+	jina, _ := newCountingServer(t, statusHandler(http.StatusInternalServerError))
+	wayback, waybackCalls := newCountingServer(t, waybackHandler(t, chainTarget, cdxMultiRow, articleHTML))
+	direct, _ := newDirectStub(t, http.StatusForbidden, "text/html", "<html><body>Forbidden</body></html>")
+
+	sc := New()
+	sc.SetBaseURL(jina.URL + "/")
+	withOfflineFallbacks(t, sc)
+	sc.SetWaybackBaseURL(wayback.URL)
+	sc.SetDirectClient(direct)
+
+	result, err := sc.Scrape(context.Background(), chainTarget)
+	if err != nil {
+		t.Fatalf("Scrape: %v", err)
+	}
+	if !result.OK {
+		t.Fatalf("OK = false, want true: %+v", result)
+	}
+	if result.Source != "wayback" {
+		t.Errorf("Source = %q, want %q", result.Source, "wayback")
+	}
+	if !strings.Contains(result.Content, articleSentence) {
+		t.Errorf("Content does not contain the article sentence %q:\n%s", articleSentence, result.Content)
+	}
+	if n := waybackCalls.Load(); n != 2 {
+		t.Errorf("Wayback calls = %d, want 2 (CDX query + snapshot at the last row's timestamp)", n)
 	}
 }
 
@@ -640,17 +833,27 @@ func TestChain_CancelledContextStops(t *testing.T) {
 		}
 	})
 
-	t.Run("cancelled before scraping", func(t *testing.T) {
+	t.Run("cancelled during the direct step", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
+		defer cancel()
 
-		jina, _ := newCountingServer(t, bodyHandler(realisticArticle))
+		jina, jinaCalls := newCountingServer(t, statusHandler(http.StatusInternalServerError))
+		github, githubCalls := newCountingServer(t, statusHandler(http.StatusNotFound))
 		wayback, waybackCalls := newCountingServer(t, waybackHandler(t, chainTarget, cdxSnapshotJSON, articleHTML))
-		direct, directCalls := newDirectStub(t, http.StatusOK, "text/html", articleHTML)
+
+		var directCalls atomic.Int32
+		direct := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			directCalls.Add(1)
+			// Shutdown arrives while the direct fetch is in flight; hang
+			// until the client gives up on the request.
+			cancel()
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})}
 
 		sc := New()
 		sc.SetBaseURL(jina.URL + "/")
-		withOfflineFallbacks(t, sc)
+		sc.SetGitHubBaseURL(github.URL)
 		sc.SetWaybackBaseURL(wayback.URL)
 		sc.SetDirectClient(direct)
 
@@ -663,6 +866,51 @@ func TestChain_CancelledContextStops(t *testing.T) {
 		}
 		if result != nil && result.OK {
 			t.Errorf("result.OK = true, want false: %+v", result)
+		}
+		if n := githubCalls.Load(); n != 0 {
+			t.Errorf("GitHub calls = %d, want 0 for a non-GitHub URL", n)
+		}
+		if n := jinaCalls.Load(); n != 1 {
+			t.Errorf("Jina calls = %d, want 1 (it fails fast, before cancellation)", n)
+		}
+		if n := directCalls.Load(); n != 1 {
+			t.Errorf("direct calls = %d, want 1", n)
+		}
+		if n := waybackCalls.Load(); n != 0 {
+			t.Errorf("Wayback calls = %d, want 0 after cancellation during the direct step", n)
+		}
+	})
+
+	t.Run("cancelled before scraping", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		jina, jinaCalls := newCountingServer(t, bodyHandler(realisticArticle))
+		github, githubCalls := newCountingServer(t, statusHandler(http.StatusNotFound))
+		wayback, waybackCalls := newCountingServer(t, waybackHandler(t, chainTarget, cdxSnapshotJSON, articleHTML))
+		direct, directCalls := newDirectStub(t, http.StatusOK, "text/html", articleHTML)
+
+		sc := New()
+		sc.SetBaseURL(jina.URL + "/")
+		sc.SetGitHubBaseURL(github.URL)
+		sc.SetWaybackBaseURL(wayback.URL)
+		sc.SetDirectClient(direct)
+
+		result, err := sc.Scrape(ctx, chainTarget)
+		if err == nil {
+			t.Fatal("Scrape: expected an error, got nil")
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("errors.Is(err, context.Canceled) = false; err = %v", err)
+		}
+		if result != nil && result.OK {
+			t.Errorf("result.OK = true, want false: %+v", result)
+		}
+		if n := githubCalls.Load(); n != 0 {
+			t.Errorf("GitHub calls = %d, want 0 after cancellation", n)
+		}
+		if n := jinaCalls.Load(); n != 0 {
+			t.Errorf("Jina calls = %d, want 0 after cancellation", n)
 		}
 		if n := directCalls.Load(); n != 0 {
 			t.Errorf("direct calls = %d, want 0 after cancellation", n)
