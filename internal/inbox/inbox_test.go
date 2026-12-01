@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -944,6 +945,65 @@ func TestRecordFailure_NoLeftoverTmpFileAndCorrectMode(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o644 {
 		t.Errorf("expected file mode 0o644, got %o", info.Mode().Perm())
+	}
+}
+
+// TestRecordFailure_NoSpaceAfterColonNoLeftoverDuplicate pins a round-2
+// review fix: a hand-edited "attempts:3" (no space after the colon) must
+// still be recognised as the attempts key, or the rewrite leaves both the
+// old and new key behind (duplicate YAML keys).
+func TestRecordFailure_NoSpaceAfterColonNoLeftoverDuplicate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "article.md")
+	original := "---\n" +
+		"attempts:3\n" +
+		"last_error:\"old error\"\n" +
+		"---\n" +
+		"https://example.com/article\n"
+	mustWriteFile(t, path, []byte(original))
+
+	attempts, err := RecordFailure(path, "new error")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if attempts != 4 {
+		t.Errorf("expected attempts 4 (parsed from the no-space \"attempts:3\"), got %d", attempts)
+	}
+
+	content := string(mustReadFile(t, path))
+	if n := strings.Count(content, "attempts:"); n != 1 {
+		t.Errorf("expected exactly one attempts: key, got %d in %q", n, content)
+	}
+	if n := strings.Count(content, "last_error:"); n != 1 {
+		t.Errorf("expected exactly one last_error: key, got %d in %q", n, content)
+	}
+}
+
+// TestRecordFailure_StripsControlCharacters pins a round-2 review fix:
+// control characters other than \r and \n (e.g. from a raw HTTP response
+// body embedded in an error message) must not reach the YAML frontmatter
+// unescaped, since vault.QuoteYAMLValue only escapes backslash and quote.
+func TestRecordFailure_StripsControlCharacters(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "article.md")
+	mustWriteFile(t, path, []byte("https://example.com/article\n"))
+
+	reason := "bad response: \x00\x01\x1b[31merror\x1b[0m\x7f"
+	if _, err := RecordFailure(path, reason); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	content := string(mustReadFile(t, path))
+	for _, r := range content {
+		if unicode.IsControl(r) && r != '\n' {
+			t.Fatalf("expected no control characters (other than the line-ending \\n) in rewritten file, found %q in %q", r, content)
+		}
+	}
+
+	// The frontmatter must still be valid enough for the existing parser
+	// to read it back.
+	if got := parseAttempts(content); got != 1 {
+		t.Errorf("expected attempts to still parse as 1 after stripping control characters, got %d", got)
 	}
 }
 

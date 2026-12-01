@@ -29,6 +29,7 @@ var blockMarkers = []string{
 	"checking your browser before accessing", // Cloudflare legacy interstitial body
 	"verify you are human",                   // Cloudflare / generic challenge body
 	"vercel security checkpoint",             // Vercel
+	"verifying you are human",                // Cloudflare challenge body variant
 	"complete the captcha",                   // challenge-page phrasing, not the reCAPTCHA badge alone
 	"target url returned error",              // Jina's own 403 warning header
 }
@@ -68,35 +69,45 @@ func checkContent(content string) error {
 // in/out-of-fence state: triple backtick and triple tilde.
 var fenceMarkers = []string{"```", "~~~"}
 
-// isFenceLine reports whether line is a fence delimiter on its own line
-// (optionally followed by a language tag, e.g. "```go"), as opposed to an
-// inline code span that opens and closes the same fence on one line (e.g.
-// "“ `x` “"), which must not toggle fence state.
-func isFenceLine(line string) bool {
-	for _, marker := range fenceMarkers {
-		if rest, ok := strings.CutPrefix(line, marker); ok && !strings.Contains(rest, marker) {
-			return true
+// matchFenceOpen reports whether line opens a fence on its own line
+// (optionally followed by a language tag, e.g. "```go") and, if so, which
+// marker it opened with. A line that opens and closes the same fence on
+// one line (e.g. a "```x```" inline code span) is not a fence line.
+func matchFenceOpen(line string) (marker string, ok bool) {
+	for _, m := range fenceMarkers {
+		if rest, cut := strings.CutPrefix(line, m); cut && !strings.Contains(rest, m) {
+			return m, true
 		}
 	}
-	return false
+	return "", false
 }
 
 // looksLikeScriptCode reports whether content is mostly script code rather
 // than prose: among non-empty lines outside fenced (``` or ~~~) code
 // blocks, there are at least minScriptLines, and more than half end (after
-// trimming trailing whitespace) in ';', '{' or '}'.
+// trimming trailing whitespace) in ';', '{' or '}'. A fence only closes on
+// a bare line matching the marker that opened it, so a "~~~" line inside a
+// ``` block (or vice versa) — a common way to show a nested Markdown
+// example — does not end the fence early.
 func looksLikeScriptCode(content string) bool {
-	inFence := false
+	openMarker := ""
 	var total, codeLike int
 
 	for _, line := range strings.Split(content, "\n") {
 		trimmed := strings.TrimRight(line, " \t\r")
 		trimmedLeft := strings.TrimSpace(trimmed)
-		if isFenceLine(trimmedLeft) {
-			inFence = !inFence
+
+		if openMarker == "" {
+			if marker, ok := matchFenceOpen(trimmedLeft); ok {
+				openMarker = marker
+				continue
+			}
+		} else if trimmedLeft == openMarker {
+			openMarker = ""
 			continue
 		}
-		if inFence || trimmedLeft == "" {
+
+		if openMarker != "" || trimmedLeft == "" {
 			continue
 		}
 		total++

@@ -205,4 +205,23 @@ func TestLooksLikeScriptCode_Fences(t *testing.T) {
 			t.Errorf("expected a script-code rejection, got: %v", err)
 		}
 	})
+
+	t.Run("a mismatched fence marker inside a fence does not close it early", func(t *testing.T) {
+		// A tutorial showing a nested Markdown example inside a ``` fence
+		// legitimately contains a "~~~" line; it must not be mistaken for
+		// the closing fence of the outer ``` block, which would expose the
+		// remaining code lines to the script-code check as if unfenced.
+		var b strings.Builder
+		b.WriteString(strings.Repeat("This is ordinary prose about a topic. ", 10))
+		b.WriteString("\n\n```md\n")
+		b.WriteString("~~~\nexample nested fence, not a real close\n~~~\n")
+		for i := 0; i < 25; i++ {
+			b.WriteString(codeLine(i) + "\n")
+		}
+		b.WriteString("```\n")
+
+		if err := checkContent(b.String()); err != nil {
+			t.Errorf("expected a ~~~ line inside a ``` fence to stay fenced, got error: %v", err)
+		}
+	})
 }

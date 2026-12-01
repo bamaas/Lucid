@@ -133,10 +133,13 @@ func Delete(path string) error {
 // as its last_error in frontmatter, writing the file back atomically
 // (ADR-032). Returns the new attempt count. If path no longer exists (the
 // user deleted it between Scan and this call), ReadFile fails and the
-// caller logs and skips the item for this cycle rather than recreating it;
-// the narrow window between that check and writeFileAtomic's rename could
-// in principle resurrect a concurrent delete, which is accepted for this
-// single-process pipeline.
+// caller logs and skips the item for this cycle rather than recreating it.
+// The read-then-rename is still a check-then-act race against a concurrent
+// writer to the same path — the in-process MCP add_bookmark tool (when
+// MCP_HTTP_ADDR is set), a LiveSync-synced Obsidian client, or another
+// manual edit. This mirrors the same race the existing Scan-then-Delete
+// path already has; accepted here for the same reason: the window is a
+// single read+write and a same-slug collision is already rare.
 func RecordFailure(path, reason string) (int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -293,8 +296,10 @@ func MoveToFailed(path string) (string, error) {
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
 
-	// fileExists-then-Rename is a check-then-act race; accepted for this
-	// single-process pipeline (no second writer ever targets inbox/failed/).
+	// fileExists-then-Rename is a check-then-act race against another
+	// writer landing a same-named file in inbox/failed/ first. Accepted:
+	// nothing else in this codebase writes there today, and a collision
+	// only costs an extra numeric suffix, never data loss.
 	candidate := filepath.Join(failedDir, base)
 	for n := 2; fileExists(candidate); n++ {
 		candidate = filepath.Join(failedDir, fmt.Sprintf("%s-%d%s", stem, n, ext))
