@@ -20,6 +20,7 @@ services:
       - RAINDROP_ACCESS_TOKEN=${RAINDROP_ACCESS_TOKEN:-}
       - SUPADATA_API_KEY=${SUPADATA_API_KEY:-}
       - SUPADATA_LANG=${SUPADATA_LANG:-}
+      - JINA_API_KEY=${JINA_API_KEY:-}
       - POLL_INTERVAL=${POLL_INTERVAL:-}
       # Expose the in-process MCP server over HTTP (empty = off). The full-stack
       # runbook turns this on; leave empty for the plain pipeline.

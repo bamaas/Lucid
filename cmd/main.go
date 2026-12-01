@@ -38,6 +38,7 @@ type config struct {
 	enrichRetries     int
 	supadataAPIKey    string
 	supadataLang      string
+	jinaAPIKey        string
 	enrichBaseURL     string
 	forceReEnrich     bool
 	forceReFetch      bool
@@ -140,13 +141,7 @@ func main() {
 	}
 
 	// Initialize scraper and enricher
-	sc := scraper.New()
-	if cfg.supadataAPIKey != "" {
-		yt := scraper.NewYouTubeClient(cfg.supadataAPIKey)
-		yt.SetLang(cfg.supadataLang)
-		sc.SetYouTubeClient(yt)
-		slog.Info("youtube transcript support enabled via supadata", "lang", cfg.supadataLang)
-	}
+	sc := newScraper(cfg)
 	en := enrich.NewClient(cfg.enrichAPIKey, cfg.enrichModel, cfg.enrichRetries, cfg.enrichDelayMs)
 	en.SetBaseURL(cfg.enrichBaseURL)
 
@@ -211,6 +206,24 @@ func main() {
 			runPollCycle(ctx, cfg, rd, sc, en, db, v)
 		}
 	}
+}
+
+// newScraper builds the Scraper used by the pipeline: wires the optional
+// Jina Reader API key (SetJinaAPIKey — never logging the key itself) and,
+// when configured, the Supadata YouTube transcript client.
+func newScraper(cfg *config) *scraper.Scraper {
+	sc := scraper.New()
+	sc.SetJinaAPIKey(cfg.jinaAPIKey)
+	if cfg.jinaAPIKey != "" {
+		slog.Info("jina api key configured")
+	}
+	if cfg.supadataAPIKey != "" {
+		yt := scraper.NewYouTubeClient(cfg.supadataAPIKey)
+		yt.SetLang(cfg.supadataLang)
+		sc.SetYouTubeClient(yt)
+		slog.Info("youtube transcript support enabled via supadata", "lang", cfg.supadataLang)
+	}
+	return sc
 }
 
 func runPollCycle(ctx context.Context, cfg *config, rd *raindrop.Client, sc *scraper.Scraper, en *enrich.Client, db *store.Store, v *vault.Vault) {
@@ -1028,6 +1041,11 @@ func loadConfig(forceReEnrich, forceReFetch bool) (*config, error) {
 	// keeps Supadata's default (first available track).
 	supadataLang := strings.TrimSpace(os.Getenv("SUPADATA_LANG"))
 
+	// JINA_API_KEY: optional Jina Reader API key, sent as "Authorization:
+	// Bearer <key>" on requests to r.jina.ai. Raises the rate limit above the
+	// keyless ~20 requests/minute. Whitespace-only counts as unset.
+	jinaAPIKey := strings.TrimSpace(os.Getenv("JINA_API_KEY"))
+
 	hygieneInterval := 10
 	if v := os.Getenv("HYGIENE_INTERVAL"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -1071,6 +1089,7 @@ func loadConfig(forceReEnrich, forceReFetch bool) (*config, error) {
 		enrichRetries:     enrichRetries,
 		supadataAPIKey:    supadataAPIKey,
 		supadataLang:      supadataLang,
+		jinaAPIKey:        jinaAPIKey,
 		enrichBaseURL:     enrichBaseURL,
 		forceReEnrich:     forceReEnrich,
 		forceReFetch:      forceReFetch,

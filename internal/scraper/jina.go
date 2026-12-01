@@ -13,6 +13,7 @@ type Scraper struct {
 	baseURL    string
 	httpClient *http.Client
 	youtube    *YouTubeClient
+	jinaAPIKey string
 }
 
 // maxResponseBytes limits the size of scrape responses to prevent OOM (10 MB).
@@ -42,6 +43,10 @@ func (s *Scraper) SetBaseURL(url string) { s.baseURL = url }
 // SetYouTubeClient attaches a Supadata YouTube client for transcript fetching.
 func (s *Scraper) SetYouTubeClient(yt *YouTubeClient) { s.youtube = yt }
 
+// SetJinaAPIKey sets the Jina Reader API key sent as "Authorization: Bearer
+// <key>" on requests to r.jina.ai. Empty means keyless (~20 requests/minute).
+func (s *Scraper) SetJinaAPIKey(key string) { s.jinaAPIKey = key }
+
 // Scrape fetches content for a URL. YouTube URLs are routed to Supadata for
 // transcript extraction when a YouTubeClient is configured. On any failure —
 // transport error, non-200 status, or a 200 whose body isn't real page
@@ -64,6 +69,9 @@ func (s *Scraper) Scrape(ctx context.Context, targetURL string) (*Result, error)
 		return &Result{OK: false}, fmt.Errorf("%w: creating jina request: %w", ErrScrapeFailed, err)
 	}
 	req.Header.Set("Accept", "text/markdown")
+	if s.jinaAPIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+s.jinaAPIKey)
+	}
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {

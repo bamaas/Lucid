@@ -1,3 +1,9 @@
+## v2.1.0 (2026-12-01)
+
+### Feat
+
+- optional JINA_API_KEY for a higher Jina Reader rate limit (#116)
+
 ## v2.0.0 (2026-11-22)
 
 ### BREAKING CHANGE
