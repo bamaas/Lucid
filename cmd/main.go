@@ -302,7 +302,7 @@ func processInbox(ctx context.Context, sc *scraper.Scraper, en *enrich.Client, d
 	slog.Info("processing inbox")
 
 	var processed, failed int
-	failedPaths := make(map[string]bool)
+	seenPaths := make(map[string]bool)
 	stoppedEarly := false
 	backendUnavailable := false
 
@@ -313,7 +313,7 @@ func processInbox(ctx context.Context, sc *scraper.Scraper, en *enrich.Client, d
 			break
 		}
 
-		item, err := inbox.ScanNext(v.BasePath, failedPaths)
+		item, err := inbox.ScanNext(v.BasePath, seenPaths)
 		if err != nil {
 			slog.Error("failed to scan inbox", "error", err)
 			stoppedEarly = true
@@ -323,6 +323,12 @@ func processInbox(ctx context.Context, sc *scraper.Scraper, en *enrich.Client, d
 		if item == nil {
 			break
 		}
+
+		// Mark as seen for the rest of this cycle unconditionally, before
+		// processing: every branch below (success, Delete failure, scrape
+		// failure, any other error) must handle this item at most once per
+		// cycle, not only the error branches.
+		seenPaths[item.Path] = true
 
 		if err := processInboxItem(ctx, *item, sc, en, db, v); err != nil {
 			if errors.Is(err, enrich.ErrBackendUnavailable) {
@@ -356,18 +362,20 @@ func processInbox(ctx context.Context, sc *scraper.Scraper, en *enrich.Client, d
 					slog.Warn("scrape failed, will retry next cycle",
 						"url", item.URL, "attempts", attempts, "max", inbox.MaxAttempts, "error", err)
 				}
-				failedPaths[item.Path] = true
 				failed++
 				continue
 			}
 
 			slog.Error("failed to process inbox item", "url", item.URL, "error", err)
-			failedPaths[item.Path] = true
 			failed++
 			continue
 		}
 
-		// Delete inbox file after successful processing
+		// Delete inbox file after successful processing. A failure here (e.g.
+		// EACCES on a read-only inbox dir) must not retry or count against
+		// failed — the bookmark was already processed successfully; only the
+		// stale inbox file lingers, and seenPaths above already keeps it from
+		// being re-scanned this cycle.
 		if err := inbox.Delete(item.Path); err != nil {
 			slog.Error("failed to delete inbox file", "path", item.Path, "error", err)
 		}
