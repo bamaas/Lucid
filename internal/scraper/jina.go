@@ -5,28 +5,39 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"time"
 )
 
+// Scraper fetches page content for the inbox pipeline. For non-YouTube URLs
+// it tries an ordered fallback chain (docs/adr/033-scraper-fallback-chain.md):
+// GitHub README API, Jina Reader, direct GET + go-trafilatura, Wayback
+// snapshot + go-trafilatura. See chain.go for the orchestration.
 type Scraper struct {
-	baseURL    string
-	httpClient *http.Client
-	youtube    *YouTubeClient
-	jinaAPIKey string
+	baseURL        string
+	githubBaseURL  string
+	waybackBaseURL string
+	httpClient     *http.Client
+	directClient   *http.Client
+	youtube        *YouTubeClient
+	jinaAPIKey     string
 }
 
 // maxResponseBytes limits the size of scrape responses to prevent OOM (10 MB).
 const maxResponseBytes = 10 * 1024 * 1024
 
+// Result is the outcome of a scrape. Source names which chain step produced
+// Content: "github", "jina", "direct", "wayback" or "supadata" (YouTube).
 type Result struct {
 	Content string
 	OK      bool
+	Source  string
 }
 
 func New() *Scraper {
 	return &Scraper{
-		baseURL: "https://r.jina.ai/",
+		baseURL:        "https://r.jina.ai/",
+		githubBaseURL:  "https://api.github.com",
+		waybackBaseURL: "https://web.archive.org",
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 			Transport: &http.Transport{
@@ -34,11 +45,25 @@ func New() *Scraper {
 				IdleConnTimeout:       90 * time.Second,
 			},
 		},
+		directClient: defaultDirectClient(),
 	}
 }
 
 // SetBaseURL overrides the Jina Reader endpoint (used in tests).
 func (s *Scraper) SetBaseURL(url string) { s.baseURL = url }
+
+// SetGitHubBaseURL overrides the GitHub API endpoint (used in tests).
+// Default: https://api.github.com.
+func (s *Scraper) SetGitHubBaseURL(url string) { s.githubBaseURL = url }
+
+// SetWaybackBaseURL overrides the Wayback Machine endpoint (used in tests).
+// Default: https://web.archive.org.
+func (s *Scraper) SetWaybackBaseURL(url string) { s.waybackBaseURL = url }
+
+// SetDirectClient replaces the client used by the direct-fetch step (ADR-033).
+// Tests pass a plain client or one with a stub RoundTripper; production code
+// never needs this since New's default client already has the address guard.
+func (s *Scraper) SetDirectClient(c *http.Client) { s.directClient = c }
 
 // SetYouTubeClient attaches a Supadata YouTube client for transcript fetching.
 func (s *Scraper) SetYouTubeClient(yt *YouTubeClient) { s.youtube = yt }
@@ -47,26 +72,14 @@ func (s *Scraper) SetYouTubeClient(yt *YouTubeClient) { s.youtube = yt }
 // <key>" on requests to r.jina.ai. Empty means keyless (~20 requests/minute).
 func (s *Scraper) SetJinaAPIKey(key string) { s.jinaAPIKey = key }
 
-// Scrape fetches content for a URL. YouTube URLs are routed to Supadata for
-// transcript extraction when a YouTubeClient is configured. On any failure —
-// transport error, non-200 status, or a 200 whose body isn't real page
-// content — it returns a non-nil *Result with OK=false and an error wrapping
-// ErrScrapeFailed (docs/adr/032-scrape-failure-keeps-inbox-item.md). It never
-// falls back to a stub.
-func (s *Scraper) Scrape(ctx context.Context, targetURL string) (*Result, error) {
-	if s.youtube != nil && IsYouTubeURL(targetURL) {
-		return s.youtube.FetchTranscript(ctx, targetURL)
-	}
-
-	u, err := url.Parse(targetURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return &Result{OK: false}, fmt.Errorf("%w: invalid URL scheme for %s", ErrScrapeFailed, targetURL)
-	}
-
+// fetchJina retrieves targetURL's markdown via Jina Reader. It returns
+// ("", err) on any failure; it never evaluates content quality itself — that
+// is the chain's job (chain.go), shared across every step via checkContent.
+func (s *Scraper) fetchJina(ctx context.Context, targetURL string) (string, error) {
 	jinaURL := s.baseURL + targetURL
-	req, err := http.NewRequestWithContext(ctx, "GET", jinaURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, jinaURL, nil)
 	if err != nil {
-		return &Result{OK: false}, fmt.Errorf("%w: creating jina request: %w", ErrScrapeFailed, err)
+		return "", fmt.Errorf("creating jina request: %w", err)
 	}
 	req.Header.Set("Accept", "text/markdown")
 	if s.jinaAPIKey != "" {
@@ -75,23 +88,18 @@ func (s *Scraper) Scrape(ctx context.Context, targetURL string) (*Result, error)
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return &Result{OK: false}, fmt.Errorf("%w: jina scrape of %s: %w", ErrScrapeFailed, targetURL, err)
+		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return &Result{OK: false}, fmt.Errorf("%w: reading jina response: %w", ErrScrapeFailed, err)
+		return "", fmt.Errorf("reading jina response: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return &Result{OK: false}, fmt.Errorf("%w: jina returned %d for %s", ErrScrapeFailed, resp.StatusCode, targetURL)
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
-	content := string(body)
-	if checkErr := checkContent(content); checkErr != nil {
-		return &Result{OK: false}, fmt.Errorf("%w: %w for %s", ErrScrapeFailed, checkErr, targetURL)
-	}
-
-	return &Result{Content: content, OK: true}, nil
+	return string(body), nil
 }
