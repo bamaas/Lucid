@@ -1,3 +1,9 @@
+## v2.3.0 (2026-12-01)
+
+### Feat
+
+- optional Tavily Extract as last scrape step (#120)
+
 ## v2.2.0 (2026-12-01)
 
 ### Feat
