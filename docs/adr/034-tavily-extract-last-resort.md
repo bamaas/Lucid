@@ -16,7 +16,7 @@ When `TAVILY_API_KEY` is set, Tavily Extract (`extract_depth: basic`) runs as th
 
 - **Tavily earlier in the chain.** Its output was lower quality than Jina, direct extraction and Wayback in the test, and each call costs credits; it only earns its place where everything free has failed.
 - **`extract_depth: advanced`.** Costs more credits per URL; basic already got 11 of 11.
-- **Treating a bad Tavily key like `ErrBackendUnavailable` (stop the cycle).** Tavily is a last resort, not a required backend; a 401 is one more step reason in `last_error`, and the free steps keep working.
+- **Treating a bad Tavily key like `ErrBackendUnavailable` (stop the cycle).** Tavily is a last resort, not a required backend; a 401 is one more step reason in the scrape error (logged at WARN; `last_error`'s 300-rune cap may truncate it, since Tavily's reason comes last), and the free steps keep working.
 - **A generic "paid extractor" setting (`EXTRACT_PROVIDER`).** One optional provider does not justify an abstraction; a second one would.
 - **Amending ADR-033 in place.** The ADR format here has no addendum convention; a short ADR keeps ADR-033 as accepted.
 
@@ -26,4 +26,4 @@ When `TAVILY_API_KEY` is set, Tavily Extract (`extract_depth: basic`) runs as th
 - Credits are only spent on URLs that every free step failed on; a permanently broken URL costs at most 5 Extract calls before ADR-032 parks it (the #115 test used 2 credits for 11 URLs at basic depth).
 - `Result.Source` gains `tavily`.
 - Not a web search provider for agents: ADR-024 is unchanged; `AGENTS.md` never names Tavily.
-- Verify with: `grep -rn 'api.tavily.com' internal/scraper` shows one base URL; with `TAVILY_API_KEY` unset, `go test ./internal/scraper/ -run Tavily` shows the stub receives no request; `grep -rni tavily internal/agentsmd` returns nothing.
+- Verify with: `grep -rn 'api.tavily.com' internal/scraper` shows one base URL value; with `TAVILY_API_KEY` unset, `go test ./internal/scraper/ -run Tavily` shows the stub receives no request; `grep -rni tavily internal/agentsmd --exclude='*_test.go'` returns nothing (the excluded test file asserts Tavily is never named in generated AGENTS.md).
