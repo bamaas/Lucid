@@ -13,7 +13,7 @@ Poll loop (configurable interval)
   │
   ├─ processInbox:
   │    inbox.Scan(vaultPath)              → []Item (reads inbox/*.md)
-  │    scraper.Scrape(url)                → markdown content (Jina Reader; YouTube via Supadata)
+  │    scraper.Scrape(url)                → content (YouTube: Supadata; else chain: GitHub README → Jina → direct+go-trafilatura → Wayback+go-trafilatura)
   │    on ErrScrapeFailed: inbox.RecordFailure() → attempts++, after 5 inbox.MoveToFailed()
   │    enrich.Enrich(content)             → wiki-style summary (Enrichment Backend)
   │    vault.WriteRaw() + vault.WriteWiki() + vault.UpdateIndex()
@@ -34,7 +34,7 @@ cmd/main.go              — Entry point, poll loop, graceful shutdown
 internal/claudemd/       — CLAUDE.md upsert logic for Claude Code integration
 internal/inbox/          — Inbox scanner and file management
 internal/raindrop/       — Raindrop API client and inbox sync (optional feeder)
-internal/scraper/        — Scraper (Jina Reader + Supadata YouTube transcripts)
+internal/scraper/        — Scraper (fallback chain: GitHub README API, Jina Reader, direct + go-trafilatura, Wayback; Supadata YouTube transcripts)
 internal/enrich/         — OpenAI-compatible Enrichment Backend client
 internal/notes/          — Notes scanner, frontmatter parser
 internal/mcpserver/      — MCP server (retrieval, inbox write, vault mutation tools for AI agents)
@@ -57,7 +57,7 @@ docker-compose.yml        — Full stack: LucidVault + LiveSync bridge + CouchDB
 - **`inbox.MoveToFailed`** — `MoveToFailed(path) (newPath string, error)`. Parks an inbox item in `inbox/failed/` after `inbox.MaxAttempts` failed scrapes (ADR-032).
 - **`raindrop.Client`** — `FetchBookmarks(ctx) ([]Bookmark, error)`. Fetches all bookmarks from Raindrop API.
 - **`raindrop.SyncToInbox`** — `SyncToInbox(bookmarks, db, vaultPath) (int, error)`. Creates inbox files for new URLs (dedup via DB).
-- **`scraper.Scraper`** — `Scrape(ctx, url) (*Result, error)`. Uses Jina Reader; delegates YouTube URLs to `YouTubeClient` (Supadata). Returns an error wrapping `scraper.ErrScrapeFailed` (and `OK=false`) for an error, non-200, or junk body (too short, block page, script code); never a stub.
+- **`scraper.Scraper`** — `Scrape(ctx, url) (*Result, error)`. Tries GitHub README (repo roots) → Jina → direct GET + go-trafilatura → Wayback snapshot + go-trafilatura; first result passing the content check wins (`Result.Source` names it); all fail → `ErrScrapeFailed` listing each step. YouTube URLs go to `YouTubeClient` (Supadata). Returns an error wrapping `scraper.ErrScrapeFailed` (and `OK=false`) for an error, non-200, or junk body (too short, block page, script code); never a stub.
 - **`enrich.Client`** — `Enrich(ctx, *EnrichInput) (string, error)`. Calls the Enrichment Backend (any OpenAI-compatible chat completions API) with retry logic. Returns wiki-formatted markdown. `SuggestTags(ctx, *TagInput) ([]string, error)` generates tags for notes. Both return an error wrapping `enrich.ErrBackendUnavailable` when the backend is unusable (bad key, no credits, no such model, unreachable) instead of falling back to a minimal page/`["untagged"]`.
 - **`vault.Vault`** — `WriteRaw()`, `WriteWiki()`, `UpdateIndex()`, `RemoveFromIndex()`, `ScanWikiDir()`, `ScanRawDir()`, `ScanNotesDir()`. Manages file layout and `index.md`.
 - **`store.Store`** — SQLite-backed deduplication and graph. Tracks processed bookmarks (by normalized URL), note content hashes, and wiki-link edges (`GetOutboundEdges`, `GetInboundEdges`, `EdgeCount`, `ExpandGraph`).
@@ -88,7 +88,8 @@ mise run lint:commits          # Check commit message (used by commit-msg hook)
 ## Common Gotchas
 
 - **Pure-Go SQLite** — Uses `modernc.org/sqlite` (no CGO). Don't import `mattn/go-sqlite3`. Build tags for CGO will break the build.
-- **Jina Reader rate limits** — Scraper makes HTTP calls to `r.jina.ai`. Respect rate limits; the poll interval naturally throttles. Set `JINA_API_KEY` for a higher limit.
+- **Jina Reader rate limits** — Scraper makes HTTP calls to `r.jina.ai`, plus `api.github.com`, the bookmarked site itself (direct fetch), and `web.archive.org` for the other fallback-chain steps (ADR-033). Respect rate limits; the poll interval naturally throttles. Set `JINA_API_KEY` for a higher limit.
+- **Direct fetch refuses private addresses** — the direct step dials only public IPs (ADR-033); tests inject a client with `SetDirectClient`.
 - **Enrichment Backend retries** — `enrich.Client` has built-in retry with configurable `maxRetries` and `delayMs`. Don't add external retry wrappers. An unavailable backend (`enrich.ErrBackendUnavailable`) is never retried — the pipeline stops the cycle instead.
 - **Inbox is the single entry point** — All URLs flow through `inbox/`. Raindrop is an optional feeder that creates inbox files. No other entry path exists.
 - **Vault index.md** — `vault.UpdateIndex()` appends to `index.md`. Idempotent by slug.
