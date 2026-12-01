@@ -13,7 +13,7 @@ Poll loop (configurable interval)
   │
   ├─ processInbox:
   │    inbox.Scan(vaultPath)              → []Item (reads inbox/*.md)
-  │    scraper.Scrape(url)                → content (YouTube: Supadata; else chain: GitHub README → Jina → direct+go-trafilatura → Wayback+go-trafilatura)
+  │    scraper.Scrape(url)                → content (YouTube: Supadata; else chain: GitHub README → Jina → direct+go-trafilatura → Wayback+go-trafilatura → Tavily (optional))
   │    on ErrScrapeFailed: inbox.RecordFailure() → attempts++, after 5 inbox.MoveToFailed()
   │    enrich.Enrich(content)             → wiki-style summary (Enrichment Backend)
   │    vault.WriteRaw() + vault.WriteWiki() + vault.UpdateIndex()
@@ -34,7 +34,7 @@ cmd/main.go              — Entry point, poll loop, graceful shutdown
 internal/claudemd/       — CLAUDE.md upsert logic for Claude Code integration
 internal/inbox/          — Inbox scanner and file management
 internal/raindrop/       — Raindrop API client and inbox sync (optional feeder)
-internal/scraper/        — Scraper (fallback chain: GitHub README API, Jina Reader, direct + go-trafilatura, Wayback; Supadata YouTube transcripts)
+internal/scraper/        — Scraper (fallback chain: GitHub README API, Jina Reader, direct + go-trafilatura, Wayback, Tavily Extract (optional); Supadata YouTube transcripts)
 internal/enrich/         — OpenAI-compatible Enrichment Backend client
 internal/notes/          — Notes scanner, frontmatter parser
 internal/mcpserver/      — MCP server (retrieval, inbox write, vault mutation tools for AI agents)
@@ -57,7 +57,7 @@ docker-compose.yml        — Full stack: LucidVault + LiveSync bridge + CouchDB
 - **`inbox.MoveToFailed`** — `MoveToFailed(path) (newPath string, error)`. Parks an inbox item in `inbox/failed/` after `inbox.MaxAttempts` failed scrapes (ADR-032).
 - **`raindrop.Client`** — `FetchBookmarks(ctx) ([]Bookmark, error)`. Fetches all bookmarks from Raindrop API.
 - **`raindrop.SyncToInbox`** — `SyncToInbox(bookmarks, db, vaultPath) (int, error)`. Creates inbox files for new URLs (dedup via DB).
-- **`scraper.Scraper`** — `Scrape(ctx, url) (*Result, error)`. Tries GitHub README (repo roots) → Jina → direct GET + go-trafilatura → Wayback snapshot + go-trafilatura; first result passing the content check wins (`Result.Source` names it); all fail → `ErrScrapeFailed` listing each step. YouTube URLs go to `YouTubeClient` (Supadata). Returns an error wrapping `scraper.ErrScrapeFailed` (and `OK=false`) for an error, non-200, or junk body (too short, block page, script code); never a stub.
+- **`scraper.Scraper`** — `Scrape(ctx, url) (*Result, error)`. Tries GitHub README (repo roots) → Jina → direct GET + go-trafilatura → Wayback snapshot + go-trafilatura → Tavily Extract (optional, only when `SetTavilyAPIKey` is non-empty; ADR-034); first result passing the content check wins (`Result.Source` names it); all fail → `ErrScrapeFailed` listing each step. YouTube URLs go to `YouTubeClient` (Supadata). Returns an error wrapping `scraper.ErrScrapeFailed` (and `OK=false`) for an error, non-200, or junk body (too short, block page, script code); never a stub.
 - **`enrich.Client`** — `Enrich(ctx, *EnrichInput) (string, error)`. Calls the Enrichment Backend (any OpenAI-compatible chat completions API) with retry logic. Returns wiki-formatted markdown. `SuggestTags(ctx, *TagInput) ([]string, error)` generates tags for notes. Both return an error wrapping `enrich.ErrBackendUnavailable` when the backend is unusable (bad key, no credits, no such model, unreachable) instead of falling back to a minimal page/`["untagged"]`.
 - **`vault.Vault`** — `WriteRaw()`, `WriteWiki()`, `UpdateIndex()`, `RemoveFromIndex()`, `ScanWikiDir()`, `ScanRawDir()`, `ScanNotesDir()`. Manages file layout and `index.md`.
 - **`store.Store`** — SQLite-backed deduplication and graph. Tracks processed bookmarks (by normalized URL), note content hashes, and wiki-link edges (`GetOutboundEdges`, `GetInboundEdges`, `EdgeCount`, `ExpandGraph`).
@@ -88,7 +88,7 @@ mise run lint:commits          # Check commit message (used by commit-msg hook)
 ## Common Gotchas
 
 - **Pure-Go SQLite** — Uses `modernc.org/sqlite` (no CGO). Don't import `mattn/go-sqlite3`. Build tags for CGO will break the build.
-- **Jina Reader rate limits** — Scraper makes HTTP calls to `r.jina.ai`, plus `api.github.com`, the bookmarked site itself (direct fetch), and `web.archive.org` for the other fallback-chain steps (ADR-033). Respect rate limits; the poll interval naturally throttles. Set `JINA_API_KEY` for a higher limit.
+- **Jina Reader rate limits** — Scraper makes HTTP calls to `r.jina.ai`, plus `api.github.com`, the bookmarked site itself (direct fetch), `web.archive.org` for the other fallback-chain steps (ADR-033), and, only when `TAVILY_API_KEY` is set, `api.tavily.com` as the last resort (ADR-034). Respect rate limits; the poll interval naturally throttles. Set `JINA_API_KEY` for a higher limit.
 - **Direct fetch refuses private addresses** — the direct step dials only public IPs (ADR-033); tests inject a client with `SetDirectClient`.
 - **Enrichment Backend retries** — `enrich.Client` has built-in retry with configurable `maxRetries` and `delayMs`. Don't add external retry wrappers. An unavailable backend (`enrich.ErrBackendUnavailable`) is never retried — the pipeline stops the cycle instead.
 - **Inbox is the single entry point** — All URLs flow through `inbox/`. Raindrop is an optional feeder that creates inbox files. No other entry path exists.
@@ -105,6 +105,7 @@ mise run lint:commits          # Check commit message (used by commit-msg hook)
 - `SUPADATA_API_KEY` — (optional) Supadata API key for YouTube transcript extraction
 - `SUPADATA_LANG` — (optional, default: empty) Preferred YouTube transcript language (ISO 639-1), sent as `lang` to Supadata via `YouTubeClient.SetLang`. Empty sends no preference (Supadata returns its first track).
 - `JINA_API_KEY` — (optional, default: empty) Jina Reader API key, sent as Authorization: Bearer to r.jina.ai via Scraper.SetJinaAPIKey. Empty scrapes keyless (~20 RPM). Trimmed; whitespace-only is unset.
+- `TAVILY_API_KEY` — (optional, default: empty) Tavily Extract API key, wired via `Scraper.SetTavilyAPIKey`. When set, Tavily Extract (basic depth) runs as the last step of the Scrape Chain, only for URLs every free step (GitHub, Jina, direct, Wayback) failed on — unset means the step is skipped and never listed in a failure reason. Trimmed; whitespace-only is unset. Never logged. See `docs/adr/034-tavily-extract-last-resort.md`.
 - `HYGIENE_INTERVAL` — (optional, default: 10) Run vault hygiene every Nth poll cycle
 - `MCP_HTTP_ADDR` — (optional, default: empty/off) Serve the MCP server over HTTP in-process with the pipeline (e.g. `:8080`), sharing the same `*store.Store` and `*vault.Vault`. The MCP server can run in-process — no second container or process — which keeps SQLite writes safe.
 - `MCP_ALLOWED_HOST` — (optional, default: `localhost,127.0.0.1`) Comma-separated Host-header allowlist for the in-process MCP server; `*` or empty disables the guard (for Kubernetes ClusterIP + NetworkPolicy)
