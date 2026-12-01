@@ -29,7 +29,7 @@ func TestCheckContent_Boundaries(t *testing.T) {
 	})
 
 	t.Run("block marker: rejected under 2000 chars, accepted at 2000", func(t *testing.T) {
-		marker := "captcha"
+		marker := "complete the captcha"
 
 		short := marker + strings.Repeat("x", blockPageMaxChars-1-len(marker))
 		if got := len([]rune(short)); got != blockPageMaxChars-1 {
@@ -160,6 +160,47 @@ func TestLooksLikeScriptCode_EndingCharacters(t *testing.T) {
 
 		if err := checkContent(body); err == nil {
 			t.Error("expected 20 semicolon-terminated lines with trailing whitespace/CR to be rejected as script code")
+		} else if !strings.Contains(err.Error(), "script code") {
+			t.Errorf("expected a script-code rejection, got: %v", err)
+		}
+	})
+}
+
+// TestLooksLikeScriptCode_Fences pins fence handling: ~~~ fences hide code
+// from the script-code check the same as ``` fences, and a fence that
+// opens and closes on the same line (an inline code span, not a fence)
+// never toggles fence state (regression for #115 review).
+func TestLooksLikeScriptCode_Fences(t *testing.T) {
+	codeLine := func(i int) string {
+		return fmt.Sprintf("value%d := doSomethingWithArgs(number%d, text%d);", i, i, i)
+	}
+
+	t.Run("tilde fence hides code from the check", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString(strings.Repeat("This is ordinary prose about a topic. ", 10))
+		b.WriteString("\n\n~~~go\n")
+		for i := 0; i < 40; i++ {
+			b.WriteString(codeLine(i) + "\n")
+		}
+		b.WriteString("~~~\n")
+
+		if err := checkContent(b.String()); err != nil {
+			t.Errorf("expected code inside a ~~~ fence to be ignored, got error: %v", err)
+		}
+	})
+
+	t.Run("a fence that opens and closes on one line does not toggle fence state", func(t *testing.T) {
+		var b strings.Builder
+		// A standalone line like "```x```" opens and closes the same fence
+		// on one line; it must not be mistaken for a fence-opening line
+		// that leaves the rest of the document "inside" a fence.
+		b.WriteString("```x```\n\n")
+		for i := 0; i < 25; i++ {
+			b.WriteString(codeLine(i) + "\n")
+		}
+
+		if err := checkContent(b.String()); err == nil {
+			t.Error("expected unfenced code after a same-line-closed fence marker to still be rejected as script code")
 		} else if !strings.Contains(err.Error(), "script code") {
 			t.Errorf("expected a script-code rejection, got: %v", err)
 		}

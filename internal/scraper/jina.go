@@ -82,7 +82,7 @@ func (s *Scraper) Scrape(ctx context.Context, targetURL string) (*Result, error)
 
 	content := string(body)
 	if checkErr := checkContent(content); checkErr != nil {
-		return &Result{OK: false}, fmt.Errorf("%w: %s for %s", ErrScrapeFailed, checkErr, targetURL)
+		return &Result{OK: false}, fmt.Errorf("%w: %w for %s", ErrScrapeFailed, checkErr, targetURL)
 	}
 
 	return &Result{Content: content, OK: true}, nil

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"lucidvault/internal/notes"
 	"lucidvault/internal/vault"
@@ -130,7 +131,12 @@ func Delete(path string) error {
 
 // RecordFailure increments an inbox item's attempt count and records reason
 // as its last_error in frontmatter, writing the file back atomically
-// (ADR-032). Returns the new attempt count.
+// (ADR-032). Returns the new attempt count. If path no longer exists (the
+// user deleted it between Scan and this call), ReadFile fails and the
+// caller logs and skips the item for this cycle rather than recreating it;
+// the narrow window between that check and writeFileAtomic's rename could
+// in principle resurrect a concurrent delete, which is accepted for this
+// single-process pipeline.
 func RecordFailure(path, reason string) (int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -155,10 +161,16 @@ func RecordFailure(path, reason string) (int, error) {
 const maxLastErrorRunes = 300
 
 // quoteLastError collapses reason to a single line, truncates it, and
-// quotes it for safe YAML embedding.
+// quotes it for safe YAML embedding. Every control character (not just \r
+// and \n — an upstream error can embed a raw HTTP response body) is mapped
+// to a space, since vault.QuoteYAMLValue only escapes '\' and '"'.
 func quoteLastError(reason string) string {
-	reason = strings.ReplaceAll(reason, "\r", " ")
-	reason = strings.ReplaceAll(reason, "\n", " ")
+	reason = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, reason)
 	reason = strings.TrimSpace(reason)
 
 	runes := []rune(reason)
@@ -201,10 +213,10 @@ func rewriteFrontmatter(content string, attempts int, lastErrorQuoted string) st
 			continue
 		}
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "attempts:" || strings.HasPrefix(trimmed, "attempts: ") {
-			continue
-		}
-		if trimmed == "last_error:" || strings.HasPrefix(trimmed, "last_error: ") {
+		// The colon already ends the key name (e.g. "attempts:3" with no
+		// space must still be recognised, or the rewrite would leave a
+		// duplicate key behind).
+		if strings.HasPrefix(trimmed, "attempts:") || strings.HasPrefix(trimmed, "last_error:") {
 			continue
 		}
 		kept = append(kept, line)
@@ -235,7 +247,7 @@ func parseAttempts(content string) int {
 			continue // indented/nested key, not top-level
 		}
 		trimmed := strings.TrimSpace(line)
-		if trimmed != "attempts:" && !strings.HasPrefix(trimmed, "attempts: ") {
+		if !strings.HasPrefix(trimmed, "attempts:") {
 			continue
 		}
 		value := strings.TrimSpace(strings.TrimPrefix(trimmed, "attempts:"))
@@ -281,6 +293,8 @@ func MoveToFailed(path string) (string, error) {
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
 
+	// fileExists-then-Rename is a check-then-act race; accepted for this
+	// single-process pipeline (no second writer ever targets inbox/failed/).
 	candidate := filepath.Join(failedDir, base)
 	for n := 2; fileExists(candidate); n++ {
 		candidate = filepath.Join(failedDir, fmt.Sprintf("%s-%d%s", stem, n, ext))

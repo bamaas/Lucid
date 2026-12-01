@@ -65,7 +65,7 @@ func TestIssue115_JunkBodyIsNotOK(t *testing.T) {
 		{
 			"cloudflare interstitial padded to ~800 chars",
 			padTo("Just a moment...\n\nEnable JavaScript and cookies to continue", 800),
-			`block page detected ("just a moment")`,
+			`block page detected ("just a moment...")`,
 		},
 		{
 			"vercel security checkpoint",
@@ -75,7 +75,7 @@ func TestIssue115_JunkBodyIsNotOK(t *testing.T) {
 		{
 			"captcha page ~500 chars",
 			padTo("Please complete the CAPTCHA to prove you are not a robot.", 500),
-			`block page detected ("captcha")`,
+			`block page detected ("complete the captcha")`,
 		},
 		{
 			"jina 403 warning header ~300 chars",
@@ -133,6 +133,20 @@ func TestScrape_ValidContentIsOK(t *testing.T) {
 		{
 			"long article mentioning captcha",
 			paddedArticle(2500, "This article never got blocked by a captcha check, it just discusses the concept academically."),
+		},
+		{
+			// A reCAPTCHA footer badge is common boilerplate on contact/
+			// landing pages, not a block page; the markers must not be a
+			// bare "captcha" (regression for #115 review: false positive).
+			"short page with reCAPTCHA footer badge, under 2000 chars",
+			paddedArticle(900, "This site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply."),
+		},
+		{
+			// Ordinary prose use of "just a moment" (no ellipsis) must not
+			// be mistaken for Cloudflare's "Just a moment..." interstitial
+			// title (regression for #115 review: false positive).
+			"short page using \"just a moment\" in ordinary prose, under 2000 chars",
+			paddedArticle(900, "Setup takes just a moment to complete once you've installed the dependencies."),
 		},
 		{"tutorial with code inside a fence", fenced.String()},
 		{"just above the 200 char minimum", strings.Repeat("x", 250)},

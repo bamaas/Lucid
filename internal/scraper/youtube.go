@@ -71,9 +71,12 @@ func (yt *YouTubeClient) SetLang(lang string) { yt.lang = lang }
 // FetchTranscript retrieves the transcript for a YouTube video URL. It
 // handles both synchronous (200) and asynchronous (202) responses. Every
 // failure path, including an empty or whitespace-only transcript, returns a
-// non-nil *Result with OK=false and an error wrapping ErrScrapeFailed
-// (docs/adr/032-scrape-failure-keeps-inbox-item.md) — a short but non-empty
-// transcript is left alone, since a short video legitimately has one.
+// non-nil *Result with OK=false. Every such path wraps ErrScrapeFailed
+// (docs/adr/032-scrape-failure-keeps-inbox-item.md) except a context
+// cancellation while polling, which is reported via ctx.Err() instead —
+// processInbox checks that before counting an attempt, so it need not also
+// wrap ErrScrapeFailed. A short but non-empty transcript is left alone,
+// since a short video legitimately has one.
 func (yt *YouTubeClient) FetchTranscript(ctx context.Context, videoURL string) (*Result, error) {
 	endpoint := fmt.Sprintf("%s/v1/transcript?url=%s&text=true", yt.baseURL, url.QueryEscape(videoURL))
 	if yt.lang != "" {
