@@ -28,7 +28,11 @@ Domain glossary for LucidVault. Pure terminology — no implementation details.
 
 **Enrichment Backend**: The LLM that Enrichment and Tag Suggestion send their prompts to. Any endpoint that speaks the OpenAI-compatible chat API — Ollama Cloud, a self-hosted Ollama, or a wrapper around another LLM tool. Swapping the backend never changes what a Wiki Page looks like.
 
-**Scraping**: Fetching the content of a URL and converting it to markdown. Uses Jina Reader for web pages and Supadata for YouTube transcripts.
+**Scraping**: Fetching the readable content of a URL. YouTube videos use Supadata transcripts. Web pages go through the **Scrape Chain**.
+
+**Scrape Chain**: The ordered list of sources tried for a web page until one returns real content: the repository README for a GitHub repository, then Jina Reader, then the page itself fetched directly, then the latest Wayback Machine snapshot. Content that fails the check for a **Failed Scrape** moves on to the next source. When every source fails, the scrape is a **Failed Scrape**.
+
+**Scrape Source**: The step of the Scrape Chain (or Supadata) that produced a page's content.
 
 **Tag Suggestion**: The process of sending a note's content to an LLM to generate relevant tags. Applied to notes that lack tags.
 
