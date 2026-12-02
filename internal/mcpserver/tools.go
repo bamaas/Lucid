@@ -15,6 +15,23 @@ import (
 	"lucidvault/internal/vault"
 )
 
+// validateWikiSlug rejects a wiki slug that could escape the wiki/ (or notes/)
+// directory it is joined into: empty slugs, path separators, and ".." segments
+// (issue #124). It is the single source of truth for slug validation, called
+// before any file access by every handler that takes a bare slug argument.
+func validateWikiSlug(slug string) error {
+	if slug == "" {
+		return fmt.Errorf("invalid slug %q: must not be empty", slug)
+	}
+	if strings.ContainsAny(slug, "/\\") {
+		return fmt.Errorf("invalid slug %q: must not contain path separators", slug)
+	}
+	if strings.Contains(slug, "..") {
+		return fmt.Errorf("invalid slug %q: must not contain \"..\"", slug)
+	}
+	return nil
+}
+
 // safeReadFile validates that a relative path stays within the vault before reading.
 func safeReadFile(v *vault.Vault, relPath string) (string, error) {
 	absPath := filepath.Join(v.BasePath, relPath)
@@ -206,6 +223,9 @@ func suggestSlugs(v *vault.Vault, input string) []string {
 // the index (OR-scored per-term substring matching) to help agents self-heal
 // without an extra search_wiki round-trip.
 func HandleReadWiki(v *vault.Vault, slug string) (string, error) {
+	if err := validateWikiSlug(slug); err != nil {
+		return "", err
+	}
 	content, err := safeReadFile(v, "wiki/"+slug+".md")
 	if err != nil {
 		base := fmt.Errorf("wiki page %q not found: %w", slug, err)
@@ -287,12 +307,16 @@ func HandleGrepVault(v *vault.Vault, query, scope string) ([]GrepResult, error) 
 	return results, nil
 }
 
-// HandleReadNote reads a personal note by path. Path must start with "notes/".
+// HandleReadNote reads a personal note by path. The path is cleaned
+// (filepath.Clean) before the "notes/" prefix check, so a traversal like
+// "notes/../test.db" (which cleans to "test.db") is rejected; legitimate
+// subfolders under notes/ remain allowed (issue #124).
 func HandleReadNote(v *vault.Vault, path string) (string, error) {
-	if !strings.HasPrefix(path, "notes/") {
+	cleaned := filepath.Clean(path)
+	if !strings.HasPrefix(cleaned, "notes/") {
 		return "", fmt.Errorf("path must start with notes/, got %q", path)
 	}
-	content, err := safeReadFile(v, path)
+	content, err := safeReadFile(v, cleaned)
 	if err != nil {
 		return "", fmt.Errorf("note %q not found: %w", path, err)
 	}
@@ -301,8 +325,8 @@ func HandleReadNote(v *vault.Vault, path string) (string, error) {
 
 // HandleReadRaw reads a raw source file by filename.
 func HandleReadRaw(v *vault.Vault, filename string) (string, error) {
-	if strings.Contains(filename, "/") || strings.Contains(filename, "..") {
-		return "", fmt.Errorf("filename must not contain path separators: %q", filename)
+	if err := validateWikiSlug(filename); err != nil {
+		return "", err
 	}
 	content, err := safeReadFile(v, "raw/"+filename)
 	if err != nil {
@@ -315,6 +339,9 @@ func HandleReadRaw(v *vault.Vault, filename string) (string, error) {
 // bidirectional edge lookups from the store. Falls back to wikilink parsing when
 // no store is available.
 func HandleRelatedNotes(v *vault.Vault, slug string, db ...*store.Store) ([]RelatedEntry, error) {
+	if err := validateWikiSlug(slug); err != nil {
+		return nil, err
+	}
 	// Read the wiki page upfront: verifies existence (not-found → enriched error)
 	// and provides content for the store-less fallback path without a second read.
 	wikiContent, err := safeReadFile(v, "wiki/"+slug+".md")
