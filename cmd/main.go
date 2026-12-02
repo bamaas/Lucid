@@ -401,6 +401,11 @@ func processInbox(ctx context.Context, sc *scraper.Scraper, en *enrich.Client, d
 	return backendUnavailable
 }
 
+// processInboxItem scrapes and enriches one inbox item and writes its raw
+// and wiki pages. Before writing the wiki page it carries over any
+// auto-linked ## Related lines already on that slug's existing page (e.g.
+// the same URL dropped into the inbox again; ADR-014), so re-processing
+// never drops backlinks other pages already added (ADR-018, ADR-020).
 func processInboxItem(ctx context.Context, item inbox.Item, sc *scraper.Scraper, en *enrich.Client, db *store.Store, v *vault.Vault) error {
 	slug := vault.GenerateSlug(item.Title)
 	rawFilename := vault.GenerateRawFilename(slug)
@@ -453,18 +458,27 @@ func processInboxItem(ctx context.Context, item inbox.Item, sc *scraper.Scraper,
 	}
 	wikiContent = vault.FixFrontmatter(wikiContent)
 
-	// Write wiki file
+	// Carry over any auto-linked ## Related lines already on this slug's
+	// wiki page (e.g. the same URL dropped into the inbox again; ADR-014),
+	// so a rewrite never drops backlinks other pages already added.
 	wikiFilename := slug + ".md"
-	wikiPath, err := v.WriteWiki(wikiFilename, wikiContent)
+	wikiRelPath := filepath.Join("wiki", wikiFilename)
+	finalContent, err := carryOverRelatedLines(v, wikiRelPath, wikiContent)
+	if err != nil {
+		return fmt.Errorf("carrying over related links: %w", err)
+	}
+
+	// Write wiki file
+	wikiPath, err := v.WriteWiki(wikiFilename, finalContent)
 	if err != nil {
 		return fmt.Errorf("writing wiki file: %w", err)
 	}
 
 	// Sync wikilink edges incrementally
-	syncEdgesFromContent(db, slug, wikiContent)
+	syncEdgesFromContent(db, slug, finalContent)
 
 	// Extract tags from enriched content for index
-	tags := notes.ParseFrontmatter(wikiContent)
+	tags := notes.ParseFrontmatter(finalContent)
 	if len(tags) == 0 {
 		tags = item.Tags
 	}
@@ -475,7 +489,7 @@ func processInboxItem(ctx context.Context, item inbox.Item, sc *scraper.Scraper,
 	}
 
 	title := item.Title
-	if enrichedTitle := notes.ParseTitle(wikiContent); enrichedTitle != "" {
+	if enrichedTitle := notes.ParseTitle(finalContent); enrichedTitle != "" {
 		title = enrichedTitle
 	}
 	if err := v.UpdateIndex(slug, title, tags); err != nil {
@@ -483,7 +497,7 @@ func processInboxItem(ctx context.Context, item inbox.Item, sc *scraper.Scraper,
 	}
 
 	// Auto-link: add backlinks to related pages
-	autoLinkRelated(db, v, slug, tags, wikiContent)
+	autoLinkRelated(db, v, slug, tags, finalContent)
 
 	// Upsert to database
 	normalizedURL := vault.NormalizeURL(item.URL)
@@ -547,6 +561,11 @@ func reEnrichAll(ctx context.Context, en *enrich.Client, db *store.Store, v *vau
 	return backendUnavailable
 }
 
+// reEnrichBookmark re-runs enrichment on a bookmark's stored raw content and
+// rewrites its wiki page. The old page's auto-linked ## Related lines are
+// carried over, its outbound edges are re-synced to the new content (with
+// the old slug's edges cleared on a slug change), and auto-linking re-runs
+// with the new tags — mirroring processNotes (ADR-018, ADR-020; see #96).
 func reEnrichBookmark(ctx context.Context, rec store.BookmarkRecord, en *enrich.Client, db *store.Store, v *vault.Vault) error {
 	slog.Info("re-enriching bookmark", "title", rec.Title, "url", rec.URL)
 
@@ -594,36 +613,68 @@ func reEnrichBookmark(ctx context.Context, rec store.BookmarkRecord, en *enrich.
 	}
 	wikiContent = vault.FixFrontmatter(wikiContent)
 
-	// Handle slug change: remove old index entry and delete old wiki file
+	// Handle slug change: remove old index entry, carry over this page's
+	// existing auto-linked ## Related lines, and write the new wiki file —
+	// all inside the file lock, so a concurrent MCP writer (ADR-019) can't
+	// mutate the same page between the carry-over read and the write
+	// (mirrors processNotes; see docs/adr/018, docs/adr/020).
 	wikiFilename := slug + ".md"
 	oldSlug := strings.TrimSuffix(filepath.Base(rec.WikiPath), ".md")
-	if oldSlug != slug {
-		if err := v.RemoveFromIndex(oldSlug); err != nil {
-			return fmt.Errorf("removing old index entry: %w", err)
+	var wikiPath string
+	final := wikiContent
+	err = db.WithFileLock(func() error {
+		carried, carryErr := carryOverRelatedLines(v, rec.WikiPath, wikiContent)
+		if carryErr != nil {
+			return carryErr
 		}
-		if err := v.DeleteFile(rec.WikiPath); err != nil {
-			slog.Warn("failed to delete old wiki file", "path", rec.WikiPath, "error", err)
+		final = carried
+
+		if oldSlug != slug {
+			if err := v.RemoveFromIndex(oldSlug); err != nil {
+				return fmt.Errorf("removing old index entry: %w", err)
+			}
+			if err := v.DeleteFile(rec.WikiPath); err != nil {
+				slog.Warn("failed to delete old wiki file", "path", rec.WikiPath, "error", err)
+			}
+		} else {
+			if err := v.RemoveFromIndex(slug); err != nil {
+				return fmt.Errorf("removing old index entry: %w", err)
+			}
 		}
-	} else {
-		if err := v.RemoveFromIndex(slug); err != nil {
-			return fmt.Errorf("removing old index entry: %w", err)
+
+		p, writeErr := v.WriteWiki(wikiFilename, final)
+		if writeErr != nil {
+			return fmt.Errorf("writing wiki file: %w", writeErr)
 		}
+		wikiPath = p
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 
-	wikiPath, err := v.WriteWiki(wikiFilename, wikiContent)
-	if err != nil {
-		return fmt.Errorf("writing wiki file: %w", err)
+	// Sync wikilink edges incrementally from the merged content
+	syncEdgesFromContent(db, slug, final)
+	if oldSlug != slug {
+		// The old slug no longer has a wiki page; clear its stale outbound
+		// edges. Inbound edges to oldSlug are left alone (out of scope, #96).
+		if err := db.UpsertEdgesFrom(oldSlug, "wikilink", nil); err != nil {
+			slog.Warn("failed to clear stale outbound edges", "slug", oldSlug, "error", err)
+		}
 	}
 
 	// Update index entry
-	tags := notes.ParseFrontmatter(wikiContent)
+	tags := notes.ParseFrontmatter(final)
 	title := rec.Title
-	if enrichedTitle := notes.ParseTitle(wikiContent); enrichedTitle != "" {
+	if enrichedTitle := notes.ParseTitle(final); enrichedTitle != "" {
 		title = enrichedTitle
 	}
 	if err := v.UpdateIndex(slug, title, tags); err != nil {
 		return fmt.Errorf("updating index: %w", err)
 	}
+
+	// Auto-link: add backlinks to related pages
+	autoLinkRelated(db, v, slug, tags, final)
 
 	// Update the DB record
 	rec.WikiPath = wikiPath
@@ -813,21 +864,12 @@ func processNotes(ctx context.Context, en *enrich.Client, db *store.Store, v *va
 				return fmt.Errorf("removing old index entry: %w", err)
 			}
 
-			var carryLines []string
 			if existingHash != "" {
-				oldContent, readErr := v.ReadFile(wikiRelPath)
-				switch {
-				case readErr == nil:
-					carryLines = dropLinksToMissingPages(v, vault.AutoLinkedRelatedLines(oldContent))
-				case errors.Is(readErr, fs.ErrNotExist):
-					// Old wiki copy missing — nothing to carry over.
-				default:
-					return fmt.Errorf("reading old wiki copy: %w", readErr)
+				content, carryErr := carryOverRelatedLines(v, wikiRelPath, wikiContent)
+				if carryErr != nil {
+					return carryErr
 				}
-			}
-
-			if len(carryLines) > 0 {
-				finalContent = vault.MergeRelatedLinks(wikiContent, carryLines)
+				finalContent = content
 			}
 
 			p, writeErr := v.WriteWiki(wikiFilename, finalContent)
@@ -1341,6 +1383,27 @@ func dropLinksToMissingPages(v *vault.Vault, links []string) []string {
 		}
 	}
 	return kept
+}
+
+// carryOverRelatedLines reads the existing wiki page at wikiRelPath (if any)
+// and returns newContent merged with its auto-linked ## Related lines, so a
+// rewrite never drops backlinks other pages already added (ADR-018, ADR-020,
+// same defect class as #96/#100). Returns newContent unchanged if there is no
+// old page to read from.
+func carryOverRelatedLines(v *vault.Vault, wikiRelPath, newContent string) (string, error) {
+	oldContent, err := v.ReadFile(wikiRelPath)
+	switch {
+	case err == nil:
+		carry := dropLinksToMissingPages(v, vault.AutoLinkedRelatedLines(oldContent))
+		if len(carry) == 0 {
+			return newContent, nil
+		}
+		return vault.MergeRelatedLinks(newContent, carry), nil
+	case errors.Is(err, fs.ErrNotExist):
+		return newContent, nil
+	default:
+		return "", fmt.Errorf("reading old wiki copy: %w", err)
+	}
 }
 
 func runMCP(args []string) {
