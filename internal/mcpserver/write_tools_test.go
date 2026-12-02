@@ -1860,7 +1860,7 @@ func TestIssue124_SlugPathTraversalRejected(t *testing.T) {
 			return HandleUpdateWiki(v, db, slug, "Pages", "pwned")
 		}},
 	}
-	slugs := []string{"../notes/foo", "../index", "a/b", `..\index`}
+	slugs := []string{"../notes/foo", "../index", "a/b", `..\index`, ""}
 
 	for _, h := range handlers {
 		for _, slug := range slugs {
@@ -1925,6 +1925,8 @@ func TestIssue124_SlugPathTraversalRejected(t *testing.T) {
 // reject it via validateWikiSlug rather than deriving a slug from it and
 // joining that into a file path (issue #124).
 func TestIssue124_DeleteTarget_NoteWikiPathTraversalRejected(t *testing.T) {
+	const wikiABContent = "---\ntitle: \"A B\"\ntags: [test]\n---\n\n# A B\nShould never be touched.\n"
+
 	tests := []struct {
 		name     string
 		wikiPath string
@@ -1940,6 +1942,7 @@ func TestIssue124_DeleteTarget_NoteWikiPathTraversalRejected(t *testing.T) {
 			const noteContent = "# Evil\n\nBody.\n"
 			writeDeleteFixture(t, dir, "notes/evil.md", noteContent)
 			writeDeleteFixture(t, dir, "index.md", "# Wiki Index\n\n## Pages\n\n")
+			writeDeleteFixture(t, dir, "wiki/a/b.md", wikiABContent)
 
 			if err := db.UpsertNote("notes/evil.md", "h1", tt.wikiPath); err != nil {
 				t.Fatalf("UpsertNote: %v", err)
@@ -1961,7 +1964,31 @@ func TestIssue124_DeleteTarget_NoteWikiPathTraversalRejected(t *testing.T) {
 
 			assertFileKept(t, dir, "notes/evil.md", noteContent)
 			assertFileKept(t, dir, "index.md", "# Wiki Index\n\n## Pages\n\n")
+			assertFileKept(t, dir, "wiki/a/b.md", wikiABContent)
 			assertNoteRecord(t, db, "notes/evil.md", true)
 		})
 	}
+}
+
+// TestIssue124_DeleteTarget_NotesPathDotDotIsSafe exercises the notes/
+// branch of resolveDeleteTarget with a slug argument that itself contains
+// ".." after the "notes/" prefix (e.g. "notes/../index"). Unlike the wiki/
+// branch, this is never dangerous: the literal string "notes/../index.md" is
+// looked up via db.GetNote, which simply won't match any note record — no
+// file path is ever joined or read. This proves the notes/ branch is safe by
+// construction (a DB miss), not because of a validateWikiSlug call.
+func TestIssue124_DeleteTarget_NotesPathDotDotIsSafe(t *testing.T) {
+	const indexContent = "# Wiki Index\n\n## Pages\n\n"
+	v, db, dir := setupWriteTestVault(t)
+	writeDeleteFixture(t, dir, "index.md", indexContent)
+
+	_, err := HandleDeletePage(v, db, "notes/../index")
+	if err == nil {
+		t.Fatal("expected an error: no note record matches the derived path")
+	}
+	wantErr := `note "notes/../index.md" not found`
+	if err.Error() != wantErr {
+		t.Errorf("error = %q, want %q", err.Error(), wantErr)
+	}
+	assertFileKept(t, dir, "index.md", indexContent)
 }

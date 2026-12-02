@@ -535,21 +535,18 @@ func TestHandleReadNote(t *testing.T) {
 		}
 	})
 
-	t.Run("cleaned subfolder traversal resolves to the real target", func(t *testing.T) {
+	t.Run("cleaned traversal that stays under notes/ is still allowed", func(t *testing.T) {
 		// "notes/sub/../deep.md" cleans to "notes/deep.md" — a different
 		// file than "notes/sub/deep.md". Asserting the top-level content
-		// (not the subfolder's, and not an error) proves the cleaned path
-		// is what actually gets read, rather than the call merely not
-		// erroring by coincidence.
+		// (not the subfolder's, and not an error) proves subfolder
+		// traversal that stays under notes/ resolves to the real,
+		// cleaned target rather than merely not erroring by coincidence.
 		content, err := HandleReadNote(deepV, "notes/sub/../deep.md")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		if content != testNoteDeepTopLevel {
 			t.Errorf("content = %q, want %q (notes/deep.md, the cleaned target)", content, testNoteDeepTopLevel)
-		}
-		if content == testNoteDeepSubfolder {
-			t.Error("got the subfolder file's content; cleaned path was not actually used")
 		}
 	})
 }
@@ -2034,6 +2031,27 @@ func TestIssue124_ReadSlugTraversalRejected(t *testing.T) {
 			t.Errorf("error = %q, want validateWikiSlug's error %q", err.Error(), wantSlugErr.Error())
 		}
 		if !strings.Contains(err.Error(), `"../inbox"`) {
+			t.Errorf("error %q does not name the rejected slug", err.Error())
+		}
+	})
+
+	t.Run("related_notes empty slug", func(t *testing.T) {
+		wantErr := validateWikiSlug("")
+		if wantErr == nil {
+			t.Fatal("validateWikiSlug(\"\") returned nil; test assumptions are stale")
+		}
+
+		results, err := HandleRelatedNotes(v, "")
+		if err == nil {
+			t.Fatal("expected error for empty slug")
+		}
+		if len(results) != 0 {
+			t.Errorf("expected no results, got %+v", results)
+		}
+		if err.Error() != wantErr.Error() {
+			t.Errorf("error = %q, want validateWikiSlug's error %q", err.Error(), wantErr.Error())
+		}
+		if !strings.Contains(err.Error(), `""`) {
 			t.Errorf("error %q does not name the rejected slug", err.Error())
 		}
 	})
