@@ -2,6 +2,6 @@
 name = "cz_conventional_commits"
 tag_format = "v$version"
 version_scheme = "semver"
-version = "2.3.2"
+version = "2.3.3"
 update_changelog_on_bump = true
 changelog_incremental = true

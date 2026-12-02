@@ -1,3 +1,9 @@
+## v2.3.3 (2026-12-02)
+
+### Fix
+
+- **mcpserver**: delete_page resolves note owners and removes the notes/ source (#123)
+
 ## v2.3.2 (2026-12-02)
 
 ### Fix
