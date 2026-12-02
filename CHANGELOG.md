@@ -1,3 +1,9 @@
+## v2.3.5 (2026-12-02)
+
+### Fix
+
+- **commands**: /fix and /bug use only owner-authored issue input (#130)
+
 ## v2.3.4 (2026-12-02)
 
 ### Fix
