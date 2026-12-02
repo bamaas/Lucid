@@ -2,6 +2,7 @@ package store
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -306,6 +307,92 @@ func TestNotesSharingWikiPath_AfterClose(t *testing.T) {
 	_, err := s.NotesSharingWikiPath("notes/a/foo.md", "wiki/foo.md")
 	if err == nil {
 		t.Error("expected an error from NotesSharingWikiPath on a closed store")
+	}
+}
+
+// TestNotesByWikiPath covers Store.NotesByWikiPath directly: no match, one
+// match, multiple matches (duplicate wiki_path rows per issue #95), and a
+// different wiki_path that must not be returned.
+func TestNotesByWikiPath(t *testing.T) {
+	tests := []struct {
+		name     string
+		seed     func(t *testing.T, s *Store)
+		wikiPath string
+		want     []string
+	}{
+		{
+			name:     "no match returns empty",
+			seed:     func(t *testing.T, s *Store) {},
+			wikiPath: "wiki/foo.md",
+			want:     nil,
+		},
+		{
+			name: "one match",
+			seed: func(t *testing.T, s *Store) {
+				if err := s.UpsertNote("notes/a/foo.md", "hash-a", "wiki/foo.md"); err != nil {
+					t.Fatalf("UpsertNote a: %v", err)
+				}
+			},
+			wikiPath: "wiki/foo.md",
+			want:     []string{"notes/a/foo.md"},
+		},
+		{
+			name: "multiple matches for duplicate wiki_path rows (issue #95)",
+			seed: func(t *testing.T, s *Store) {
+				if err := s.UpsertNote("notes/a/foo.md", "hash-a", "wiki/foo.md"); err != nil {
+					t.Fatalf("UpsertNote a: %v", err)
+				}
+				if err := s.UpsertNote("notes/b/foo.md", "hash-b", "wiki/foo.md"); err != nil {
+					t.Fatalf("UpsertNote b: %v", err)
+				}
+			},
+			wikiPath: "wiki/foo.md",
+			want:     []string{"notes/a/foo.md", "notes/b/foo.md"},
+		},
+		{
+			name: "different wiki_path not returned",
+			seed: func(t *testing.T, s *Store) {
+				if err := s.UpsertNote("notes/a/foo.md", "hash-a", "wiki/foo.md"); err != nil {
+					t.Fatalf("UpsertNote a: %v", err)
+				}
+				if err := s.UpsertNote("notes/b/bar.md", "hash-b", "wiki/bar.md"); err != nil {
+					t.Fatalf("UpsertNote b: %v", err)
+				}
+			},
+			wikiPath: "wiki/bar.md",
+			want:     []string{"notes/b/bar.md"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestStore(t)
+			tt.seed(t, s)
+
+			got, err := s.NotesByWikiPath(tt.wikiPath)
+			if err != nil {
+				t.Fatalf("NotesByWikiPath: %v", err)
+			}
+			slices.Sort(got)
+			want := slices.Clone(tt.want)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("NotesByWikiPath(%q) = %v, want %v", tt.wikiPath, got, want)
+			}
+		})
+	}
+}
+
+// TestNotesByWikiPath_AfterClose mirrors TestNotesSharingWikiPath_AfterClose:
+// calling NotesByWikiPath on a closed store must return an error.
+func TestNotesByWikiPath_AfterClose(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if _, err := s.NotesByWikiPath("wiki/foo.md"); err == nil {
+		t.Fatal("NotesByWikiPath on closed store: want error, got nil")
 	}
 }
 
