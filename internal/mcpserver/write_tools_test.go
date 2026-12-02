@@ -448,11 +448,6 @@ Last updated: 2024-01-15
 func TestHandleDeletePage_NoteSlug(t *testing.T) {
 	v, db, dir := setupWriteTestVault(t)
 
-	// Create wiki/notes subdirectory.
-	if err := os.MkdirAll(filepath.Join(dir, "wiki", "notes"), 0o755); err != nil {
-		t.Fatalf("creating wiki/notes dir: %v", err)
-	}
-
 	noteWiki := `---
 title: "My Note"
 tags: [test]
@@ -461,12 +456,19 @@ tags: [test]
 # My Note
 Wiki copy of the note.
 `
-	if err := os.WriteFile(filepath.Join(dir, "wiki/notes/my-note.md"), []byte(noteWiki), 0o644); err != nil {
+	// Notes always get a flat wiki copy at wiki/<slug>.md, never under
+	// wiki/notes/... (see server.go's resolveNoteWikiSlug).
+	if err := os.WriteFile(filepath.Join(dir, "wiki/my-note.md"), []byte(noteWiki), 0o644); err != nil {
 		t.Fatalf("writing wiki note: %v", err)
 	}
 
+	// Create the note's real source file under notes/.
+	if err := os.WriteFile(filepath.Join(dir, "notes/my-note.md"), []byte("# My Note\nSource content.\n"), 0o644); err != nil {
+		t.Fatalf("writing note source: %v", err)
+	}
+
 	// Add note record (note path is what gets stored).
-	if err := db.UpsertNote("notes/my-note.md", "abc123", "wiki/notes/my-note.md"); err != nil {
+	if err := db.UpsertNote("notes/my-note.md", "abc123", "wiki/my-note.md"); err != nil {
 		t.Fatalf("inserting note: %v", err)
 	}
 
@@ -476,29 +478,34 @@ Last updated: 2024-01-15
 
 ## Pages
 
-- [[notes/my-note]] — My Note [test]
+- [[my-note]] — My Note [test]
 `
 	if err := os.WriteFile(filepath.Join(dir, "index.md"), []byte(indexContent), 0o644); err != nil {
 		t.Fatalf("writing index: %v", err)
 	}
 
-	result, err := HandleDeletePage(v, db, "notes/my-note")
+	result, err := HandleDeletePage(v, db, "my-note")
 	if err != nil {
 		t.Fatalf("HandleDeletePage: %v", err)
 	}
 
 	// Wiki file should be deleted.
-	if _, err := os.Stat(filepath.Join(dir, "wiki/notes/my-note.md")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, "wiki/my-note.md")); !os.IsNotExist(err) {
 		t.Errorf("wiki note file should be deleted")
 	}
 
-	// Note DB record should be deleted.
-	hash, err := db.GetNoteHash("notes/my-note.md")
-	if err != nil {
-		t.Fatalf("getting note hash: %v", err)
+	// The note's real source file should be deleted too.
+	if _, err := os.Stat(filepath.Join(dir, "notes/my-note.md")); !os.IsNotExist(err) {
+		t.Errorf("note source file should be deleted")
 	}
-	if hash != "" {
-		t.Errorf("note record should be deleted, but hash = %q", hash)
+
+	// Note DB record should be deleted.
+	_, found, err := db.GetNote("notes/my-note.md")
+	if err != nil {
+		t.Fatalf("getting note: %v", err)
+	}
+	if found {
+		t.Errorf("note record should be deleted")
 	}
 
 	// Index should not contain the slug.
@@ -506,12 +513,12 @@ Last updated: 2024-01-15
 	if err != nil {
 		t.Fatalf("reading index: %v", err)
 	}
-	if strings.Contains(string(idx), "[[notes/my-note]]") {
+	if strings.Contains(string(idx), "[[my-note]]") {
 		t.Errorf("index should not contain deleted note slug")
 	}
 
-	if result.Slug != "notes/my-note" {
-		t.Errorf("result slug = %q, want %q", result.Slug, "notes/my-note")
+	if result.Slug != "my-note" {
+		t.Errorf("result slug = %q, want %q", result.Slug, "my-note")
 	}
 }
 

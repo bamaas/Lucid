@@ -369,10 +369,10 @@ func registerTools(s *server.MCPServer, v *vault.Vault, db *store.Store, readToo
 
 		// delete_page — Write (requires store)
 		s.AddTool(mcp.NewTool("delete_page",
-			mcp.WithDescription("Delete a vault page and all its artifacts (wiki file, raw file, index entry, edges, DB record). Returns a list of pages that still reference the deleted page (dangling references)."),
+			mcp.WithDescription("Delete a vault page and all its artifacts (wiki file, source file — raw/ for a bookmark, notes/ for a note — index entry, edges, DB record). Accepts a bare wiki slug (e.g. kubernetes-networking) or a note path (e.g. notes/my-note or notes/my-note.md). Returns a list of pages that still reference the deleted page (dangling references)."),
 			mcp.WithString("slug",
 				mcp.Required(),
-				mcp.Description("Wiki page slug to delete (e.g. kubernetes-networking or notes/my-note)"),
+				mcp.Description("Wiki slug (e.g. kubernetes-networking) or note path (e.g. notes/my-note or notes/my-note.md)"),
 			),
 		), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			slug := req.GetString("slug", "")
@@ -502,9 +502,9 @@ func RegisteredTools(readTools bool) []agentsmd.ToolInfo {
 		},
 		agentsmd.ToolInfo{
 			Name:        "delete_page",
-			Description: "Delete a vault page and all its artifacts (wiki, raw, index entry, edges, DB record).",
+			Description: "Delete a vault page and all its artifacts (wiki file, source file — raw/ for a bookmark, notes/ for a note — index entry, edges, DB record). Accepts a bare wiki slug (e.g. kubernetes-networking) or a note path (e.g. notes/my-note or notes/my-note.md).",
 			Parameters: []agentsmd.ParamInfo{
-				{Name: "slug", Description: "Wiki page slug to delete", Required: true},
+				{Name: "slug", Description: "Wiki slug (e.g. kubernetes-networking) or note path (e.g. notes/my-note or notes/my-note.md)", Required: true},
 			},
 		},
 		agentsmd.ToolInfo{

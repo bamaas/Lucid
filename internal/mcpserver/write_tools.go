@@ -87,41 +87,93 @@ func HandleUpdateWiki(v *vault.Vault, db *store.Store, slug, section, content st
 	return nil
 }
 
+// resolveDeleteTarget resolves a delete_page argument (a bare wiki slug, or a
+// notes/<path> form) to the wiki slug to operate on and the note source
+// paths (if any) that own that wiki page. A notes/-prefixed argument is
+// looked up directly as a note record, which carries its own wiki_path
+// (issue #93 — a note's wiki copy is flat at wiki/<slug>.md, never guessed
+// from the note's own filename). Any other argument is treated as the wiki
+// slug itself, and its owning notes (if it is a note's page rather than a
+// bookmark's) are found via NotesByWikiPath (issue #94).
+func resolveDeleteTarget(db *store.Store, arg string) (wikiSlug string, notePaths []string, err error) {
+	if strings.HasPrefix(arg, "notes/") {
+		notePath := arg
+		if !strings.HasSuffix(notePath, ".md") {
+			notePath += ".md"
+		}
+		rec, found, err := db.GetNote(notePath)
+		if err != nil {
+			return "", nil, fmt.Errorf("looking up note %q: %w", notePath, err)
+		}
+		if !found {
+			return "", nil, fmt.Errorf("note %q not found", notePath)
+		}
+		wikiSlug = strings.TrimSuffix(strings.TrimPrefix(rec.WikiPath, "wiki/"), ".md")
+	} else {
+		wikiSlug = arg
+	}
+
+	notePaths, err = db.NotesByWikiPath("wiki/" + wikiSlug + ".md")
+	if err != nil {
+		return "", nil, fmt.Errorf("looking up notes owning wiki/%s.md: %w", wikiSlug, err)
+	}
+	return wikiSlug, notePaths, nil
+}
+
 // HandleDeletePage deletes a vault page and all its artifacts.
 // It collects inbound edges before deletion (D12), then removes:
-// wiki file, raw file (if exists), index entry, all edges, and DB record.
+// wiki file, source file (raw/ for a bookmark, notes/ for a note),
+// index entry, all edges, and DB record.
 // Returns a DeleteResult with dangling references.
 // File mutations are wrapped in WithFileLock (D4).
 func HandleDeletePage(v *vault.Vault, db *store.Store, slug string) (*DeleteResult, error) {
 	var danglingRefs []string
+	var wikiSlug string
+	var notePaths []string
 
 	// All checks and mutations inside the lock to avoid TOCTOU races.
 	err := db.WithFileLock(func() error {
-		// D12: Collect inbound edges BEFORE any deletion.
-		if !v.FileHasContent("wiki/" + slug + ".md") {
-			return fmt.Errorf("wiki page %q not found", slug)
+		var err error
+		wikiSlug, notePaths, err = resolveDeleteTarget(db, slug)
+		if err != nil {
+			return err
 		}
 
-		inbound, err := db.GetInboundEdges(slug)
+		// D12: Collect inbound edges BEFORE any deletion.
+		if !v.FileHasContent("wiki/" + wikiSlug + ".md") {
+			return fmt.Errorf("wiki page %q not found", wikiSlug)
+		}
+
+		inbound, err := db.GetInboundEdges(wikiSlug)
 		if err != nil {
-			return fmt.Errorf("collecting inbound edges for %q: %w", slug, err)
+			return fmt.Errorf("collecting inbound edges for %q: %w", wikiSlug, err)
 		}
 
 		danglingRefs = make([]string, 0, len(inbound))
 		for _, e := range inbound {
 			danglingRefs = append(danglingRefs, e.FromSlug)
 		}
+
+		// Delete the note's source file(s), if this page belongs to a note.
+		// Abort before touching the wiki file, raw file, or index if any of
+		// these fail, so the call is safely retryable.
+		for _, p := range notePaths {
+			if err := v.DeleteFile(p); err != nil {
+				return fmt.Errorf("deleting note source %q: %w", p, err)
+			}
+		}
+
 		// Delete wiki file.
-		if err := v.DeleteFile("wiki/" + slug + ".md"); err != nil {
-			return fmt.Errorf("deleting wiki file %q: %w", slug, err)
+		if err := v.DeleteFile("wiki/" + wikiSlug + ".md"); err != nil {
+			return fmt.Errorf("deleting wiki file %q: %w", wikiSlug, err)
 		}
 
 		// Delete raw file (if exists, no error if missing).
-		_ = v.DeleteFile("raw/" + slug + ".md")
+		_ = v.DeleteFile("raw/" + wikiSlug + ".md")
 
 		// Remove from index.
-		if err := v.RemoveFromIndex(slug); err != nil {
-			return fmt.Errorf("removing %q from index: %w", slug, err)
+		if err := v.RemoveFromIndex(wikiSlug); err != nil {
+			return fmt.Errorf("removing %q from index: %w", wikiSlug, err)
 		}
 
 		return nil
@@ -131,25 +183,26 @@ func HandleDeletePage(v *vault.Vault, db *store.Store, slug string) (*DeleteResu
 	}
 
 	// DB operations outside the lock.
-	if err := db.DeleteEdgesInvolving(slug); err != nil {
-		return nil, fmt.Errorf("deleting edges for %q: %w", slug, err)
+	if err := db.DeleteEdgesInvolving(wikiSlug); err != nil {
+		return nil, fmt.Errorf("deleting edges for %q: %w", wikiSlug, err)
 	}
 
 	// Clean up DB record (D7).
-	if strings.HasPrefix(slug, "notes/") {
-		notePath := slug + ".md"
-		if err := db.DeleteNote(notePath); err != nil {
-			return nil, fmt.Errorf("deleting note record %q: %w", notePath, err)
+	if len(notePaths) > 0 {
+		for _, p := range notePaths {
+			if err := db.DeleteNote(p); err != nil {
+				return nil, fmt.Errorf("deleting note record %q: %w", p, err)
+			}
 		}
 	} else {
-		wikiPath := "wiki/" + slug + ".md"
+		wikiPath := "wiki/" + wikiSlug + ".md"
 		if err := db.DeleteBookmarkByWikiPath(wikiPath); err != nil {
 			return nil, fmt.Errorf("deleting bookmark record for %q: %w", wikiPath, err)
 		}
 	}
 
 	return &DeleteResult{
-		Slug:         slug,
+		Slug:         wikiSlug,
 		DanglingRefs: danglingRefs,
 	}, nil
 }

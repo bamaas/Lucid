@@ -245,6 +245,31 @@ func (s *Store) NotesSharingWikiPath(path, wikiPath string) ([]string, error) {
 	return sharers, nil
 }
 
+// NotesByWikiPath returns the paths of all note records that claim wikiPath
+// as their wiki copy. Normally at most one; it returns a slice because a
+// vault hit by issue #95 can still contain duplicate rows pointing at the
+// same wiki_path.
+func (s *Store) NotesByWikiPath(wikiPath string) ([]string, error) {
+	rows, err := s.db.Query("SELECT path FROM notes WHERE wiki_path = ?", wikiPath)
+	if err != nil {
+		return nil, fmt.Errorf("querying notes by wiki_path %q: %w", wikiPath, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var paths []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, fmt.Errorf("scanning note by wiki_path %q: %w", wikiPath, err)
+		}
+		paths = append(paths, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating notes by wiki_path %q: %w", wikiPath, err)
+	}
+	return paths, nil
+}
+
 // RepairDuplicateNoteWikiPaths fixes vaults hit by issue #95: when more than
 // one note record shares the same wiki_path, it clears the content_hash of
 // every record in that duplicate group, so the next scan treats all of them
