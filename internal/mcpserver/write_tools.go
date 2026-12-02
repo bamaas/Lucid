@@ -20,6 +20,9 @@ type DeleteResult struct {
 // If the section is "Related", it syncs edges via UpsertEdgesFrom.
 // File mutations are wrapped in WithFileLock (D4).
 func HandleUpdateWiki(v *vault.Vault, db *store.Store, slug, section, content string) error {
+	if err := validateWikiSlug(slug); err != nil {
+		return err
+	}
 	// Read, parse, and write inside the file lock.
 	err := db.WithFileLock(func() error {
 		relPath := "wiki/" + slug + ".md"
@@ -94,7 +97,11 @@ func HandleUpdateWiki(v *vault.Vault, db *store.Store, slug, section, content st
 // (issue #93 — a note's wiki copy is flat at wiki/<slug>.md, never guessed
 // from the note's own filename). Any other argument is treated as the wiki
 // slug itself, and its owning notes (if it is a note's page rather than a
-// bookmark's) are found via NotesByWikiPath (issue #94).
+// bookmark's) are found via NotesByWikiPath (issue #94). The resolved
+// wikiSlug is always run through validateWikiSlug before use — on the bare
+// slug branch directly, and on the notes/ branch's rec.WikiPath-derived slug
+// as defence in depth — to reject a traversal before it is joined into a
+// file path (issue #124).
 func resolveDeleteTarget(db *store.Store, arg string) (wikiSlug string, notePaths []string, err error) {
 	if strings.HasPrefix(arg, "notes/") {
 		notePath := arg
@@ -112,7 +119,13 @@ func resolveDeleteTarget(db *store.Store, arg string) (wikiSlug string, notePath
 			return "", nil, fmt.Errorf("note %q has no wiki page", notePath)
 		}
 		wikiSlug = strings.TrimSuffix(strings.TrimPrefix(rec.WikiPath, "wiki/"), ".md")
+		if err := validateWikiSlug(wikiSlug); err != nil {
+			return "", nil, fmt.Errorf("note %q has invalid wiki path: %w", notePath, err)
+		}
 	} else {
+		if err := validateWikiSlug(arg); err != nil {
+			return "", nil, err
+		}
 		wikiSlug = arg
 	}
 
@@ -220,6 +233,9 @@ func HandleDeletePage(v *vault.Vault, db *store.Store, slug string) (*DeleteResu
 // edges (superset of HandleUpdateWiki's Related-only edge sync).
 // File mutations are wrapped in WithFileLock (D4).
 func HandleEditPage(v *vault.Vault, db *store.Store, slug, body string) error {
+	if err := validateWikiSlug(slug); err != nil {
+		return err
+	}
 	if strings.TrimSpace(body) == "" {
 		return fmt.Errorf("content is required")
 	}

@@ -384,3 +384,31 @@ func TestFileHasContent_WhitespaceOnly(t *testing.T) {
 		t.Error("expected FileHasContent to return false for whitespace-only file")
 	}
 }
+
+// TestFileHasContent_PathEscapingVaultReturnsFalse: FileHasContent must run
+// the relative path through safePath like every other file-access method
+// (issue #124). A naive filepath.Join-only implementation would happily
+// read the sibling file outside the vault and report it has content; routed
+// through safePath, the escaping path is rejected and FileHasContent
+// returns false regardless of what the target file contains.
+func TestFileHasContent_PathEscapingVaultReturnsFalse(t *testing.T) {
+	tmpDir := t.TempDir()
+	vaultDir := filepath.Join(tmpDir, "vault")
+	if err := os.MkdirAll(vaultDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	outside := filepath.Join(tmpDir, "outside.md")
+	if err := os.WriteFile(outside, []byte("# Secret\n\nNot part of the vault.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	v := New(vaultDir)
+
+	if v.FileHasContent("../outside.md") {
+		t.Error("expected FileHasContent to return false for a path escaping the vault via ../")
+	}
+	if v.FileHasContent("wiki/../../outside.md") {
+		t.Error("expected FileHasContent to return false for a nested path escaping the vault")
+	}
+}

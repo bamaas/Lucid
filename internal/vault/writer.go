@@ -148,9 +148,14 @@ func (v *Vault) ScanNotesDir() ([]string, error) {
 }
 
 // FileHasContent returns true if the file at relPath exists and contains
-// non-whitespace content. It reads the entire file to check.
+// non-whitespace content. It reads the entire file to check. relPath is
+// resolved through safePath first, so a path that escapes the vault root
+// reports false rather than reading outside the vault (issue #124).
 func (v *Vault) FileHasContent(relPath string) bool {
-	absPath := filepath.Join(v.BasePath, relPath)
+	absPath, err := v.safePath(relPath)
+	if err != nil {
+		return false
+	}
 	data, err := os.ReadFile(absPath)
 	if err != nil {
 		return false
