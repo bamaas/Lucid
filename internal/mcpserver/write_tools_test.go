@@ -1554,7 +1554,41 @@ func TestIssue94_DeletePageRemovesNoteSource(t *testing.T) {
 			t.Fatalf("UpsertNote b: %v", err)
 		}
 
-		if _, err := HandleDeletePage(v, db, "foo"); err != nil {
+		result, err := HandleDeletePage(v, db, "foo")
+		if err != nil {
+			t.Fatalf("HandleDeletePage: %v", err)
+		}
+		if result.Slug != "foo" {
+			t.Errorf("result.Slug = %q, want %q", result.Slug, "foo")
+		}
+
+		assertFileGone(t, dir, "notes/a/foo.md")
+		assertFileGone(t, dir, "notes/b/foo.md")
+		assertFileGone(t, dir, "wiki/foo.md")
+		assertNoteRecord(t, db, "notes/a/foo.md", false)
+		assertNoteRecord(t, db, "notes/b/foo.md", false)
+
+		if strings.Contains(readIndex(t, dir), "[[foo]]") {
+			t.Errorf("index should no longer contain [[foo]]")
+		}
+	})
+
+	t.Run("duplicate wiki_path owners are both deleted via notes/ path form (issue #95)", func(t *testing.T) {
+		v, db, dir := setupWriteTestVault(t)
+		writeDeleteFixture(t, dir, "notes/a/foo.md", "# Foo\n\nNote A.\n")
+		writeDeleteFixture(t, dir, "notes/b/foo.md", "# Foo\n\nNote B.\n")
+		writeDeleteFixture(t, dir, "wiki/foo.md", noteWikiPage("Foo"))
+		writeDeleteFixture(t, dir, "index.md", "# Wiki Index\n\n## Pages\n\n- [[foo]] — Foo [test]\n")
+		// Both records share the same wiki_path, and the argument is given
+		// in notes/ form rather than as the bare wiki slug.
+		if err := db.UpsertNote("notes/a/foo.md", "h1", "wiki/foo.md"); err != nil {
+			t.Fatalf("UpsertNote a: %v", err)
+		}
+		if err := db.UpsertNote("notes/b/foo.md", "h2", "wiki/foo.md"); err != nil {
+			t.Fatalf("UpsertNote b: %v", err)
+		}
+
+		if _, err := HandleDeletePage(v, db, "notes/a/foo"); err != nil {
 			t.Fatalf("HandleDeletePage: %v", err)
 		}
 
@@ -1579,8 +1613,11 @@ func TestHandleDeletePage_NotePathWithoutRecord(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected an error for a notes/ path without a DB record")
 	}
-	if !strings.Contains(err.Error(), "not found") {
-		t.Errorf("error = %q, want it to contain %q", err.Error(), "not found")
+	// Only the resolveDeleteTarget note-lookup error (`note "notes/ghost.md"
+	// not found`) contains the full note path with its .md suffix; the
+	// pre-fix message (`wiki page "notes/ghost" not found`) does not.
+	if !strings.Contains(err.Error(), "notes/ghost.md") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "notes/ghost.md")
 	}
 
 	assertFileKept(t, dir, "notes/ghost.md", noteContent)
@@ -1623,6 +1660,9 @@ func TestHandleDeletePage_BookmarkSlugDoesNotMatchUnrelatedNote(t *testing.T) {
 			t.Fatalf("HandleDeletePage: %v", err)
 		}
 
+		assertFileGone(t, dir, "wiki/foo.md")
+		assertFileGone(t, dir, "raw/foo.md")
+		assertFileKept(t, dir, "wiki/foo-2.md", noteWikiPage("Foo 2"))
 		assertFileKept(t, dir, "notes/foo.md", unrelatedNote)
 		assertNoteRecord(t, db, "notes/foo.md", true)
 		rec, err := db.GetBookmarkByURL("https://example.com/foo")
@@ -1631,6 +1671,14 @@ func TestHandleDeletePage_BookmarkSlugDoesNotMatchUnrelatedNote(t *testing.T) {
 		}
 		if rec != nil {
 			t.Errorf("bookmark record should be deleted")
+		}
+
+		idx := readIndex(t, dir)
+		if strings.Contains(idx, "[[foo]]") {
+			t.Errorf("index should no longer contain [[foo]]")
+		}
+		if !strings.Contains(idx, "[[foo-2]]") {
+			t.Errorf("index should still contain [[foo-2]]")
 		}
 	})
 
@@ -1657,6 +1705,9 @@ func TestHandleDeletePage_BookmarkSlugDoesNotMatchUnrelatedNote(t *testing.T) {
 		}
 
 		assertFileKept(t, dir, "notes/foo.md", unrelatedNote)
+		// No UpsertNote call ever ran for notes/foo.md in this subtest, so
+		// wantFound=false is true by construction; kept to document that the
+		// delete must not fabricate a note record for an untracked file.
 		assertNoteRecord(t, db, "notes/foo.md", false)
 		rec, err := db.GetBookmarkByURL("https://example.com/foo-notrack")
 		if err != nil {
@@ -1730,10 +1781,19 @@ func TestHandleDeletePage_NoteSourceDeleteFailureAborts(t *testing.T) {
 // TestHandleDeletePage_NoteRecordEmptyWikiPath: a note record with an empty
 // wiki_path must fail rather than resolve to a bogus "wiki/.md" page, and
 // must not delete anything.
+//
+// wiki/blank.md and its index entry are seeded deliberately: a sloppy fix
+// that falls back to stripping the "notes/" prefix off the argument (i.e.
+// treating "notes/blank" as slug "blank") would find and delete these real
+// fixtures instead of failing. Without them, that sloppy fallback would
+// also just get "wiki page not found" and the test couldn't tell it apart
+// from the correct behavior.
 func TestHandleDeletePage_NoteRecordEmptyWikiPath(t *testing.T) {
 	v, db, dir := setupWriteTestVault(t)
 	const noteContent = "# Blank\n\nBody.\n"
 	writeDeleteFixture(t, dir, "notes/blank.md", noteContent)
+	writeDeleteFixture(t, dir, "wiki/blank.md", noteWikiPage("Blank"))
+	writeDeleteFixture(t, dir, "index.md", "# Wiki Index\n\n## Pages\n\n- [[blank]] — Blank [test]\n")
 	if err := db.UpsertNote("notes/blank.md", "h1", ""); err != nil {
 		t.Fatalf("UpsertNote: %v", err)
 	}
@@ -1742,7 +1802,19 @@ func TestHandleDeletePage_NoteRecordEmptyWikiPath(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected an error for a note record with an empty wiki_path")
 	}
+	// resolveDeleteTarget itself returns no error for an empty wiki_path; the
+	// empty slug it produces falls through to HandleDeletePage's generic
+	// "wiki page %q not found" check against the literal path "wiki/.md",
+	// yielding `wiki page "" not found`. That message happens not to spell
+	// out "wiki/.md" literally, so just guard that it never does.
+	if strings.Contains(err.Error(), "wiki/.md") {
+		t.Errorf("error = %q, should not reference the bogus wiki/.md path", err.Error())
+	}
 
 	assertFileKept(t, dir, "notes/blank.md", noteContent)
+	assertFileKept(t, dir, "wiki/blank.md", noteWikiPage("Blank"))
 	assertNoteRecord(t, db, "notes/blank.md", true)
+	if !strings.Contains(readIndex(t, dir), "[[blank]]") {
+		t.Errorf("index entry for blank should be unchanged")
+	}
 }

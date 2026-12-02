@@ -2,11 +2,9 @@ package store
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func newTestStore(t *testing.T) *Store {
@@ -331,7 +329,9 @@ func TestNotesByWikiPath(t *testing.T) {
 		{
 			name: "one match",
 			seed: func(t *testing.T, s *Store) {
-				require.NoError(t, s.UpsertNote("notes/a/foo.md", "hash-a", "wiki/foo.md"))
+				if err := s.UpsertNote("notes/a/foo.md", "hash-a", "wiki/foo.md"); err != nil {
+					t.Fatalf("UpsertNote a: %v", err)
+				}
 			},
 			wikiPath: "wiki/foo.md",
 			want:     []string{"notes/a/foo.md"},
@@ -339,8 +339,12 @@ func TestNotesByWikiPath(t *testing.T) {
 		{
 			name: "multiple matches for duplicate wiki_path rows (issue #95)",
 			seed: func(t *testing.T, s *Store) {
-				require.NoError(t, s.UpsertNote("notes/a/foo.md", "hash-a", "wiki/foo.md"))
-				require.NoError(t, s.UpsertNote("notes/b/foo.md", "hash-b", "wiki/foo.md"))
+				if err := s.UpsertNote("notes/a/foo.md", "hash-a", "wiki/foo.md"); err != nil {
+					t.Fatalf("UpsertNote a: %v", err)
+				}
+				if err := s.UpsertNote("notes/b/foo.md", "hash-b", "wiki/foo.md"); err != nil {
+					t.Fatalf("UpsertNote b: %v", err)
+				}
 			},
 			wikiPath: "wiki/foo.md",
 			want:     []string{"notes/a/foo.md", "notes/b/foo.md"},
@@ -348,8 +352,12 @@ func TestNotesByWikiPath(t *testing.T) {
 		{
 			name: "different wiki_path not returned",
 			seed: func(t *testing.T, s *Store) {
-				require.NoError(t, s.UpsertNote("notes/a/foo.md", "hash-a", "wiki/foo.md"))
-				require.NoError(t, s.UpsertNote("notes/b/bar.md", "hash-b", "wiki/bar.md"))
+				if err := s.UpsertNote("notes/a/foo.md", "hash-a", "wiki/foo.md"); err != nil {
+					t.Fatalf("UpsertNote a: %v", err)
+				}
+				if err := s.UpsertNote("notes/b/bar.md", "hash-b", "wiki/bar.md"); err != nil {
+					t.Fatalf("UpsertNote b: %v", err)
+				}
 			},
 			wikiPath: "wiki/bar.md",
 			want:     []string{"notes/b/bar.md"},
@@ -362,8 +370,15 @@ func TestNotesByWikiPath(t *testing.T) {
 			tt.seed(t, s)
 
 			got, err := s.NotesByWikiPath(tt.wikiPath)
-			require.NoError(t, err)
-			assert.ElementsMatch(t, tt.want, got)
+			if err != nil {
+				t.Fatalf("NotesByWikiPath: %v", err)
+			}
+			slices.Sort(got)
+			want := slices.Clone(tt.want)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("NotesByWikiPath(%q) = %v, want %v", tt.wikiPath, got, want)
+			}
 		})
 	}
 }
@@ -372,10 +387,13 @@ func TestNotesByWikiPath(t *testing.T) {
 // calling NotesByWikiPath on a closed store must return an error.
 func TestNotesByWikiPath_AfterClose(t *testing.T) {
 	s := newTestStore(t)
-	require.NoError(t, s.Close())
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
 
-	_, err := s.NotesByWikiPath("wiki/foo.md")
-	assert.Error(t, err)
+	if _, err := s.NotesByWikiPath("wiki/foo.md"); err == nil {
+		t.Fatal("NotesByWikiPath on closed store: want error, got nil")
+	}
 }
 
 func TestRepairDuplicateNoteWikiPaths_ClearsAllInGroup(t *testing.T) {
