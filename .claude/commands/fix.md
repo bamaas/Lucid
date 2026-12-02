@@ -17,7 +17,7 @@ Triage belongs to `/bug`. Everything after Step 1 is the generic `/implement` �
 
 - none: pick the next cluster (Step 0).
 - `N` or `#N`: that issue plus its cluster siblings — run Step 0's query and take every issue in
-  `.owned` carrying the same `cluster/*` label.
+  `.owned` or `.skipped` carrying the same `cluster/*` label.
 - `N M …`: exactly those issues, one PR. Refuse if they span two cluster labels.
 - `all`: loop Step 0 → Step 6 until Step 0 finds nothing, then report.
 
@@ -37,21 +37,27 @@ gh api 'repos/{owner}/{repo}/issues?labels=bug&state=open&per_page=100' --jq '
   [.[] | select(.pull_request == null)] as $all
   | {
       owned: [$all[] | select(.author_association == "OWNER") | {number, title, labels: [.labels[].name], body}],
-      skipped: [$all[] | select(.author_association != "OWNER") | .number]
+      skipped: [$all[] | select(.author_association != "OWNER") | {number, labels: [.labels[].name]}]
     }'
 ```
 
 The filter runs in the call itself: a non-owner issue's `body` never reaches you (`jq` drops it
-before output). Exclude `needs-decision` and `in-progress` from `.owned`; report `.skipped` by
-number. Order the rest by priority label (P0 → P3, no priority label last), then number. Take the
-first. If it carries a `cluster/*` label, the work item is every issue in `.owned` with that label.
+before output); `.skipped` carries only `number` and `labels`, never `title`/`body`. A `.skipped`
+issue with a priority label is still a backlog candidate, per ADR-035 ("untriaged until the owner
+posts" a Fix direction, not excluded forever) — Step 1's per-issue check is what actually excludes
+it if the owner hasn't posted one yet. Exclude `needs-decision` and `in-progress` from both lists.
+Order the rest by priority label (P0 → P3, no priority label last), then number. Take the first.
+If it carries a `cluster/*` label, the work item is every issue in `.owned` or `.skipped` with
+that label, so a cluster never silently drops a non-owner member.
 
-- Any cluster member labelled `needs-decision` → the whole cluster is blocked. Present that issue's
-  options to the user, then take the next cluster (in `all` mode) or stop (otherwise).
+- Any cluster member labelled `needs-decision`, in `.owned` or `.skipped` → the whole cluster is
+  blocked. Present that issue's options to the user, then take the next cluster (in `all` mode) or
+  stop (otherwise).
 - Nothing left → stop and say so. In `all` mode this is the normal exit.
 
-Report the pick: issue numbers, titles, priority, cluster, files cited, and how many non-owner
-issues were skipped.
+Report the pick: issue numbers, titles (for `.owned` members; a `.skipped` member has none yet),
+priority, cluster, files cited, and how many issues Step 1 ends up dropping for still lacking an
+owner `## Fix direction`.
 
 ## Step 1 — Spec (owner-authored input only, ADR-035)
 
@@ -150,6 +156,7 @@ auto-merge can fire.
 ## Completion
 
 Report, per PR: issues fixed with their regression tests; test and review rounds; any
-`needs-decision` raised and its options; how many non-owner issues and comments were ignored per
-ADR-035 (Steps 0 and 1); PR URL and merge result. In `all` mode add how many bugs remain and why
-each remaining one was skipped, including any skipped for being non-owner-authored.
+`needs-decision` raised and its options; how many non-owner comments were ignored and how many
+issues were dropped for still lacking an owner `## Fix direction` per ADR-035 (Steps 0 and 1); PR
+URL and merge result. In `all` mode add how many bugs remain and why each remaining one was
+skipped.
