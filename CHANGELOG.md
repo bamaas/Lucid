@@ -1,3 +1,9 @@
+## v2.3.2 (2026-12-02)
+
+### Fix
+
+- **cmd**: re-enrich preserves Related links and re-syncs edges (#122)
+
 ## v2.3.1 (2026-12-01)
 
 ### Fix
