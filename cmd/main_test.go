@@ -1029,8 +1029,9 @@ func TestIssue96_ReEnrichPreservesRelatedAndSyncsEdges(t *testing.T) {
 // TestIssue96_InboxReprocessPreservesRelated: dropping a URL into the inbox
 // a second time (the inbox-side counterpart to re-enrich) must also carry
 // over the auto-linked ## Related lines other pages already added, via
-// processInboxItem's own call to carryOverRelatedLines (cmd/main.go ~464-468),
-// and must re-sync outbound edges from the merged content.
+// processInboxItem's own call to carryOverRelatedLines, gated to the
+// same-URL-reprocess case, and must re-sync outbound edges from the merged
+// content.
 func TestIssue96_InboxReprocessPreservesRelated(t *testing.T) {
 	const (
 		urlA = "https://example.com/inbox-alpha"
@@ -1112,14 +1113,14 @@ func TestIssue96_InboxReprocessPreservesRelated(t *testing.T) {
 	assertOutboundEdges(t, db, "a", []string{"b"})
 }
 
-// NOTE: processInboxItem carries over ## Related lines from whatever page
-// already exists at the new item's slug, unconditionally — unlike
-// processNotes, which only carries over when the slug's existing content
-// hash matches a known note. This pins the current, possibly-unintended
-// behavior for a slug collision between two unrelated URLs (test-reviewer
-// finding #2 on #96); it is not a fix, so a future change to this behavior
-// should show up here as a deliberate, visible diff.
-func TestIssue96_InboxCarriesOverFromAnySlugCollision(t *testing.T) {
+// TestIssue96_InboxSlugCollisionDoesNotCarryOver pins the pre-#96 behavior
+// for a slug collision between two DIFFERENT, unrelated URLs: processing one
+// bookmark must not carry over the other's auto-linked ## Related lines.
+// Slug ownership between unrelated pages is the subject of a separate open
+// issue (#102, needs-decision); this test only guards against this PR's
+// same-URL carry-over gate (cmd/main.go, processInboxItem's sameURLReprocess
+// check) silently regressing to fire on any slug collision.
+func TestIssue96_InboxSlugCollisionDoesNotCarryOver(t *testing.T) {
 	const (
 		urlFirst  = "https://example.com/collision-first"
 		urlSecond = "https://example.com/collision-second"
@@ -1172,9 +1173,10 @@ func TestIssue96_InboxCarriesOverFromAnySlugCollision(t *testing.T) {
 
 	pageSecond := readFile(t, filepath.Join(tmpDir, "wiki", "collision.md"))
 	assertContains(t, pageSecond, "Second URL, unrelated content")
-	// Pinning the current actual behavior: the unrelated page's auto-linked
-	// Related line is carried over onto the colliding second URL's page too.
-	assertContains(t, pageSecond, "[[other]] — shared tags:")
+	// The unrelated page's auto-linked Related line must NOT carry over onto
+	// the colliding second URL's page — that would be a production change to
+	// #102's unresolved case, which this PR must not make.
+	assertNotContains(t, pageSecond, "[[other]] — shared tags:")
 }
 
 // assertOutboundEdges checks that slug's outbound edges point at exactly the

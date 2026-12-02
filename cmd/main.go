@@ -403,9 +403,12 @@ func processInbox(ctx context.Context, sc *scraper.Scraper, en *enrich.Client, d
 
 // processInboxItem scrapes and enriches one inbox item and writes its raw
 // and wiki pages. Before writing the wiki page it carries over any
-// auto-linked ## Related lines already on that slug's existing page (e.g.
-// the same URL dropped into the inbox again; ADR-014), so re-processing
-// never drops backlinks other pages already added (ADR-018, ADR-020).
+// auto-linked ## Related lines already on that slug's existing page, but
+// only when that page belongs to this same bookmark URL (e.g. the same URL
+// dropped into the inbox again; ADR-014), so re-processing never drops
+// backlinks other pages already added (ADR-018, ADR-020). A slug collision
+// between two different, unrelated URLs is issue #102 (needs-decision) and
+// is intentionally left to overwrite the page as before.
 func processInboxItem(ctx context.Context, item inbox.Item, sc *scraper.Scraper, en *enrich.Client, db *store.Store, v *vault.Vault) error {
 	slug := vault.GenerateSlug(item.Title)
 	rawFilename := vault.GenerateRawFilename(slug)
@@ -459,19 +462,42 @@ func processInboxItem(ctx context.Context, item inbox.Item, sc *scraper.Scraper,
 	wikiContent = vault.FixFrontmatter(wikiContent)
 
 	// Carry over any auto-linked ## Related lines already on this slug's
-	// wiki page (e.g. the same URL dropped into the inbox again; ADR-014),
-	// so a rewrite never drops backlinks other pages already added.
+	// wiki page, but only when that page belongs to this same bookmark URL
+	// (e.g. the same URL dropped into the inbox again; ADR-014). A slug
+	// collision between two different URLs (#102) must keep overwriting the
+	// page, matching pre-#96 behavior.
 	wikiFilename := slug + ".md"
 	wikiRelPath := filepath.Join("wiki", wikiFilename)
-	finalContent, err := carryOverRelatedLines(v, wikiRelPath, wikiContent)
+	normalizedURL := vault.NormalizeURL(item.URL)
+	existing, err := db.GetBookmarkByURL(normalizedURL)
 	if err != nil {
-		return fmt.Errorf("carrying over related links: %w", err)
+		return fmt.Errorf("looking up existing bookmark for %s: %w", item.URL, err)
 	}
+	sameURLReprocess := existing != nil && existing.WikiPath == wikiRelPath
 
-	// Write wiki file
-	wikiPath, err := v.WriteWiki(wikiFilename, finalContent)
+	// The carry-over read and the wiki write run inside the file lock so a
+	// concurrent MCP writer to the same page (ADR-019) can't interleave
+	// between them, mirroring reEnrichBookmark.
+	finalContent := wikiContent
+	var wikiPath string
+	err = db.WithFileLock(func() error {
+		if sameURLReprocess {
+			carried, carryErr := carryOverRelatedLines(v, wikiRelPath, wikiContent)
+			if carryErr != nil {
+				return carryErr
+			}
+			finalContent = carried
+		}
+
+		p, writeErr := v.WriteWiki(wikiFilename, finalContent)
+		if writeErr != nil {
+			return fmt.Errorf("writing wiki file: %w", writeErr)
+		}
+		wikiPath = p
+		return nil
+	})
 	if err != nil {
-		return fmt.Errorf("writing wiki file: %w", err)
+		return err
 	}
 
 	// Sync wikilink edges incrementally
@@ -500,7 +526,6 @@ func processInboxItem(ctx context.Context, item inbox.Item, sc *scraper.Scraper,
 	autoLinkRelated(db, v, slug, tags, finalContent)
 
 	// Upsert to database
-	normalizedURL := vault.NormalizeURL(item.URL)
 	record := &store.BookmarkRecord{
 		WikiPath:      wikiPath,
 		RawPath:       rawPath,
