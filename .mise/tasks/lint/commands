@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+#MISE description="Lint .claude/commands/*.md for gh issue reads missing authorAssociation"
+set -euo pipefail
+
+# ADR-035: /bug and /fix must only trust owner-authored issue input. Any `gh issue
+# view`/`gh issue list` call, `gh search issues` call, or `gh api` call that touches
+# "issue" (any case, so a GraphQL `... on Issue` also counts) and reads an issue's
+# body or comments (or, for `view`, defaults to the full issue) must carry a positive
+# `authorAssociation == "OWNER"`/`author_association == "OWNER"` filter nearby (or be
+# a bare `--jq '.author_association'`/`'.authorAssociation'` scalar read, used to feed
+# a shell variable a later call gates on), so a future edit can't silently reintroduce
+# an unfiltered read by leaving some OTHER mention of the field inside the same call
+# (e.g. an inverse `!= "OWNER"` branch) while dropping the real filter. "Nearby" is
+# the same inline code span, the same line outside a code span, or the same fenced
+# code block when the call lives inside one. A `#`-comment (a whole line, or a
+# trailing `# ...` with no quote character after it) never counts. Inside a fenced
+# block, each `gh` call -- lines joined across a trailing `\` continuation -- is
+# checked up to the next one, so one filtered call can't cover an unfiltered sibling;
+# outside a fence, each backtick-quoted code span is checked on its own, and so is
+# the prose around them, so neither can hide behind the other. Scans every `*.md`
+# under .claude/commands/, including namespaced subdirectories.
+#
+# Caveat this lint cannot close: a gate written as a shell-variable comparison (the
+# `assoc=$(...); ... jq --arg assoc "$assoc" '(if $assoc == "OWNER" then ... )'`
+# pattern fix.md/bug.md use for a single issue's title/body, since `gh issue view`
+# itself has no `authorAssociation` field) isn't visible to a keyword scan. Reverting
+# just that `if` to always take the owner branch is undetectable here; ADR-035's
+# Verify-with line scopes this check to a lint, not a behavioural test, so closing
+# that residual gap would need a fixture-based test outside this task's scope.
+
+status=0
+
+while IFS= read -r -d '' file; do
+  violations="$(awk '
+    function check(unit, base_line,    nlines, i, raw, trimmed, stripped, remaining, pos,
+                    nstarts, starts, k, seg_start, seg_end, seg, is_view, has_comments_flag,
+                    has_json, jsonval, reads_body_or_comments, is_api, mentions_issue,
+                    reads_content, filtered) {
+      nlines = split(unit, lines, "\n")
+      stripped = ""
+      for (i = 1; i <= nlines; i++) {
+        raw = lines[i]
+        trimmed = raw
+        gsub(/^[ \t>]*/, "", trimmed)
+        if (trimmed ~ /^#/) continue
+        # A real end-of-line comment is never followed by a quote character; drop it
+        # so a stray "# ... authorAssociation ..." cannot satisfy the check.
+        sub(/[ \t]+#[^\047\042]*$/, "", raw)
+        # A trailing `\` continues the shell command on the next line; join them so
+        # a trigger or --json value split across lines is still seen whole.
+        if (sub(/\\[ \t]*$/, " ", raw)) {
+          stripped = stripped raw
+        } else {
+          stripped = stripped raw "\n"
+        }
+      }
+      gsub(/[ \t]+/, " ", stripped)
+
+      nstarts = 0
+      remaining = stripped
+      pos = 0
+      while (match(remaining, /gh (issue (view|list)|search issues|api)/)) {
+        nstarts++
+        starts[nstarts] = pos + RSTART
+        pos += RSTART + RLENGTH - 1
+        remaining = substr(remaining, RSTART + RLENGTH)
+      }
+      if (nstarts == 0) return
+
+      for (k = 1; k <= nstarts; k++) {
+        seg_start = starts[k]
+        seg_end = (k < nstarts) ? starts[k + 1] - 1 : length(stripped)
+        seg = substr(stripped, seg_start, seg_end - seg_start + 1)
+
+        is_view = (seg ~ /gh issue view/)
+        has_comments_flag = (seg ~ /--comments/)
+        has_json = match(seg, /--json[ \t=]+[^ \t\n]+/)
+        jsonval = has_json ? substr(seg, RSTART, RLENGTH) : ""
+        reads_body_or_comments = has_json && (jsonval ~ /body/ || jsonval ~ /comments/)
+        is_api = (seg ~ /^gh api/)
+        mentions_issue = (tolower(seg) ~ /issue/)
+        reads_content = has_comments_flag || reads_body_or_comments || (is_view && !has_json) || (is_api && mentions_issue)
+
+        filtered = (seg ~ /(authorAssociation|author_association) ?== ?"OWNER"/) ||
+                   (seg ~ /--jq [\047\042]\.(authorAssociation|author_association)[\047\042]/)
+        if (reads_content && !filtered) {
+          printf "%s:%d: gh issue/search/api call reads issue content without an OWNER filter nearby\n", FILENAME, base_line
+        }
+      }
+    }
+    BEGIN { in_fence = 0; fence_buf = ""; fence_start = 0 }
+    /^[ \t>]*(```|~~~)/ {
+      if (in_fence) {
+        check(fence_buf, fence_start)
+        in_fence = 0
+        fence_buf = ""
+      } else {
+        in_fence = 1
+        fence_buf = ""
+      }
+      next
+    }
+    in_fence {
+      if (fence_buf == "") fence_start = FNR
+      fence_buf = fence_buf "\n" $0
+      next
+    }
+    /`/ {
+      rest = $0
+      prose = ""
+      while (match(rest, /`[^`]+`/)) {
+        s = RSTART; l = RLENGTH
+        check(substr(rest, s + 1, l - 2), FNR)
+        prose = prose substr(rest, 1, s - 1) " "
+        rest = substr(rest, s + l)
+      }
+      check(prose rest, FNR)
+      next
+    }
+    { check($0, FNR) }
+    END { if (in_fence) check(fence_buf, fence_start) }
+  ' "$file")"
+
+  if [[ -n "$violations" ]]; then
+    printf '%s\n' "$violations"
+    status=1
+  fi
+done < <(find .claude/commands -name '*.md' -print0 | sort -z)
+
+exit "$status"
