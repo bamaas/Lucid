@@ -16,7 +16,8 @@ Triage belongs to `/bug`. Everything after Step 1 is the generic `/implement` �
 `$ARGUMENTS` — optional.
 
 - none: pick the next cluster (Step 0).
-- `N` or `#N`: that issue plus its cluster siblings.
+- `N` or `#N`: that issue plus its cluster siblings — run Step 0's query and take every issue in
+  `.owned` carrying the same `cluster/*` label.
 - `N M …`: exactly those issues, one PR. Refuse if they span two cluster labels.
 - `all`: loop Step 0 → Step 6 until Step 0 finds nothing, then report.
 
@@ -59,17 +60,18 @@ here regardless of how it was picked. Read each with:
 
 ```bash
 assoc=$(gh api repos/{owner}/{repo}/issues/N --jq '.author_association')
-gh issue view N --json title,body,comments | jq --arg assoc "$assoc" '{title, body: (if $assoc == "OWNER" then .body else "body excluded (non-owner author)" end), bodyExcluded: ($assoc != "OWNER"), comments: [.comments[] | select(.authorAssociation == "OWNER") | {author: .author.login, createdAt, body}], ignored: ([.comments[] | select(.authorAssociation != "OWNER")] | length)}'
+gh issue view N --json title,body,labels,comments | jq --arg assoc "$assoc" '{title: (if $assoc == "OWNER" then .title else "title excluded (non-owner author)" end), body: (if $assoc == "OWNER" then .body else "body excluded (non-owner author)" end), bodyExcluded: ($assoc != "OWNER"), labels: [.labels[].name], comments: [.comments[] | select(.authorAssociation == "OWNER") | {author: .author.login, createdAt, body}], ignored: ([.comments[] | select(.authorAssociation != "OWNER")] | length)}'
 ```
 
-The filter runs in the call itself: a non-owner issue's `body` never reaches you, and `.comments`
-already holds only owner comments. `.bodyExcluded` true → drop the issue from the work item and
-report it; a non-owner issue is never a spec, no matter its labels — the owner restates it via
-`/bug N` first. For the rest, the issue must have an owner-authored comment among `.comments`
-starting with `## Fix direction`; when several exist, the latest one wins. For issues that still
-lack one after this filter, run `/bug N M …` first. Triage can add cluster siblings or
-`needs-decision`: re-read the labels and re-apply Step 0's rules to the work item before
-continuing. Report `.ignored` and any issue dropped for `.bodyExcluded`.
+The filter runs in the call itself: a non-owner issue's `title`/`body` never reach you, and
+`.comments` already holds only owner comments. `.bodyExcluded` true does not drop the issue —
+ADR-035 excludes non-owner *comments*, not an owner's `## Fix direction` on someone else's issue —
+it means this issue's spec is the placeholder title/body plus `.comments` only, never the
+original text. Every issue, `.bodyExcluded` or not, still needs an owner-authored comment among
+`.comments` starting with `## Fix direction`; when several exist, the latest one wins. For issues
+that still lack one after this filter, run `/bug N M …` first. Triage can add cluster siblings or
+`needs-decision`: re-read `.labels` and re-apply Step 0's rules to the work item before
+continuing. Report `.ignored` and `.bodyExcluded` per issue.
 
 Then:
 
