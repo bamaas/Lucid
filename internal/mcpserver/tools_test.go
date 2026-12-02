@@ -1900,3 +1900,46 @@ func TestHandleRelatedNotes_NoSuggestionsWhenNoMatch(t *testing.T) {
 		t.Errorf("error message must not contain 'similar pages:' when no entries score; got: %q", msg)
 	}
 }
+
+// TestIssue124_ReadSlugTraversalRejected: read_wiki and related_notes must
+// reject a slug that leaves wiki/, and read_note a path that leaves notes/
+// after cleaning — no content from other vault files may leak.
+func TestIssue124_ReadSlugTraversalRejected(t *testing.T) {
+	v, dir := setupTestVault(t)
+	if err := os.WriteFile(filepath.Join(dir, "inbox.md"), []byte("# Inbox\n\nprivate inbox content\n"), 0o644); err != nil {
+		t.Fatalf("writing inbox.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "test.db"), []byte("SQLite format 3\x00 not a note"), 0o644); err != nil {
+		t.Fatalf("writing test.db: %v", err)
+	}
+
+	t.Run("read_wiki ../inbox", func(t *testing.T) {
+		content, err := HandleReadWiki(v, "../inbox")
+		if err == nil {
+			t.Error("expected error for slug leaving wiki/")
+		}
+		if content != "" {
+			t.Errorf("expected no content, got %q", content)
+		}
+	})
+
+	t.Run("related_notes ../inbox", func(t *testing.T) {
+		results, err := HandleRelatedNotes(v, "../inbox")
+		if err == nil {
+			t.Error("expected error for slug leaving wiki/")
+		}
+		if len(results) != 0 {
+			t.Errorf("expected no results, got %+v", results)
+		}
+	})
+
+	t.Run("read_note notes/../test.db", func(t *testing.T) {
+		content, err := HandleReadNote(v, "notes/../test.db")
+		if err == nil {
+			t.Error("expected error for path leaving notes/")
+		}
+		if content != "" {
+			t.Errorf("expected no content, got %q", content)
+		}
+	})
+}

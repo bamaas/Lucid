@@ -1817,3 +1817,81 @@ func TestHandleDeletePage_NoteRecordEmptyWikiPath(t *testing.T) {
 		t.Errorf("index entry for blank should be unchanged")
 	}
 }
+
+// TestIssue124_SlugPathTraversalRejected: delete_page, edit_page and
+// update_wiki must reject a slug that is not a flat wiki slug (contains "/",
+// "\" or "..") before touching any file — wiki/ is flat by contract (ADR-029).
+func TestIssue124_SlugPathTraversalRejected(t *testing.T) {
+	const (
+		noteContent  = "# Foo\n\n## Body\nMy own note.\n"
+		indexContent = "# Wiki Index\n\n## Pages\n\n- [[foo]] — Foo [test]\n"
+	)
+
+	setup := func(t *testing.T) (*vault.Vault, *store.Store, string) {
+		t.Helper()
+		v, db, dir := setupWriteTestVault(t)
+		writeDeleteFixture(t, dir, "notes/foo.md", noteContent)
+		writeDeleteFixture(t, dir, "wiki/foo.md", noteWikiPage("Foo"))
+		writeDeleteFixture(t, dir, "index.md", indexContent)
+		if err := db.UpsertNote("notes/foo.md", "h1", "wiki/foo.md"); err != nil {
+			t.Fatalf("UpsertNote: %v", err)
+		}
+		return v, db, dir
+	}
+
+	// update_wiki is exercised with both a section the note has (Body) and
+	// one index.md has (Pages), so an unguarded call would rewrite either file.
+	handlers := []struct {
+		name string
+		call func(v *vault.Vault, db *store.Store, slug string) error
+	}{
+		{"delete_page", func(v *vault.Vault, db *store.Store, slug string) error {
+			_, err := HandleDeletePage(v, db, slug)
+			return err
+		}},
+		{"edit_page", func(v *vault.Vault, db *store.Store, slug string) error {
+			return HandleEditPage(v, db, slug, "overwritten")
+		}},
+		{"update_wiki Body", func(v *vault.Vault, db *store.Store, slug string) error {
+			return HandleUpdateWiki(v, db, slug, "Body", "pwned")
+		}},
+		{"update_wiki Pages", func(v *vault.Vault, db *store.Store, slug string) error {
+			return HandleUpdateWiki(v, db, slug, "Pages", "pwned")
+		}},
+	}
+	slugs := []string{"../notes/foo", "../index", "a/b", `..\index`}
+
+	for _, h := range handlers {
+		for _, slug := range slugs {
+			t.Run(h.name+" "+slug, func(t *testing.T) {
+				v, db, dir := setup(t)
+
+				if err := h.call(v, db, slug); err == nil {
+					t.Errorf("%s(%q): expected error, got nil", h.name, slug)
+				}
+				assertFileKept(t, dir, "notes/foo.md", noteContent)
+				assertFileKept(t, dir, "index.md", indexContent)
+				assertFileKept(t, dir, "wiki/foo.md", noteWikiPage("Foo"))
+				assertNoteRecord(t, db, "notes/foo.md", true)
+			})
+		}
+	}
+
+	t.Run("documented notes/ form still deletes the note's page", func(t *testing.T) {
+		v, db, dir := setup(t)
+
+		result, err := HandleDeletePage(v, db, "notes/foo")
+		if err != nil {
+			t.Fatalf("HandleDeletePage(%q): %v", "notes/foo", err)
+		}
+		if result.Slug != "foo" {
+			t.Errorf("result.Slug = %q, want %q", result.Slug, "foo")
+		}
+		assertFileGone(t, dir, "wiki/foo.md")
+		assertFileGone(t, dir, "notes/foo.md")
+		if strings.Contains(readIndex(t, dir), "[[foo]]") {
+			t.Errorf("index should not contain [[foo]]")
+		}
+		assertNoteRecord(t, db, "notes/foo.md", false)
+	})
+}
