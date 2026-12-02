@@ -70,8 +70,9 @@ mise run build:image           # Build Docker image
 mise run run:binary            # Run locally
 mise run run:container         # Run in Docker
 mise run test                  # go test ./...
-mise run lint                  # All linters (go, dockerfile, actions, vuln, yaml, markdown)
+mise run lint                  # All linters (go, dockerfile, actions, vuln, yaml, markdown, commands)
 mise run lint:go               # golangci-lint only
+mise run lint:commands         # Check .claude/commands/*.md gh issue reads carry authorAssociation (ADR-035)
 mise run lint:commits          # Check commit message (used by commit-msg hook)
 ```
 
