@@ -108,6 +108,9 @@ func resolveDeleteTarget(db *store.Store, arg string) (wikiSlug string, notePath
 		if !found {
 			return "", nil, fmt.Errorf("note %q not found", notePath)
 		}
+		if rec.WikiPath == "" {
+			return "", nil, fmt.Errorf("note %q has no wiki page", notePath)
+		}
 		wikiSlug = strings.TrimSuffix(strings.TrimPrefix(rec.WikiPath, "wiki/"), ".md")
 	} else {
 		wikiSlug = arg
@@ -155,8 +158,11 @@ func HandleDeletePage(v *vault.Vault, db *store.Store, slug string) (*DeleteResu
 		}
 
 		// Delete the note's source file(s), if this page belongs to a note.
-		// Abort before touching the wiki file, raw file, or index if any of
-		// these fail, so the call is safely retryable.
+		// If multiple notes own the same wiki page (duplicate wiki_path rows,
+		// issue #95), an earlier iteration's source file may already be
+		// deleted by the time a later one fails. Either way, the wiki file,
+		// index, and DB records below are left untouched, and the call is
+		// safe to retry since DeleteFile tolerates an already-missing file.
 		for _, p := range notePaths {
 			if err := v.DeleteFile(p); err != nil {
 				return fmt.Errorf("deleting note source %q: %w", p, err)

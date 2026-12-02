@@ -1802,13 +1802,12 @@ func TestHandleDeletePage_NoteRecordEmptyWikiPath(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected an error for a note record with an empty wiki_path")
 	}
-	// resolveDeleteTarget itself returns no error for an empty wiki_path; the
-	// empty slug it produces falls through to HandleDeletePage's generic
-	// "wiki page %q not found" check against the literal path "wiki/.md",
-	// yielding `wiki page "" not found`. That message happens not to spell
-	// out "wiki/.md" literally, so just guard that it never does.
-	if strings.Contains(err.Error(), "wiki/.md") {
-		t.Errorf("error = %q, should not reference the bogus wiki/.md path", err.Error())
+	// resolveDeleteTarget rejects the empty wiki_path directly with a clear,
+	// actionable error instead of falling through to a bogus slug "" and
+	// HandleDeletePage's generic "wiki page %q not found" check.
+	const wantErr = `note "notes/blank.md" has no wiki page`
+	if err.Error() != wantErr {
+		t.Errorf("error = %q, want %q", err.Error(), wantErr)
 	}
 
 	assertFileKept(t, dir, "notes/blank.md", noteContent)
