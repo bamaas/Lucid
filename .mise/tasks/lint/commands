@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+#MISE description="Lint .claude/commands/*.md for gh issue reads missing authorAssociation"
+set -euo pipefail
+
+# ADR-035: /bug and /fix must only trust owner-authored issue input. Any `gh issue
+# view`/`gh issue list` call that reads an issue's body or comments (or, for
+# `view`, defaults to the full issue) must carry `authorAssociation` nearby, so a
+# future edit can't silently reintroduce an unfiltered read. "Nearby" is the same
+# line, or the same fenced code block when the call lives inside one.
+
+status=0
+
+for file in .claude/commands/*.md; do
+  violations="$(awk '
+    function check(unit, reportline,    is_view, has_comments_flag, has_json, jsonval, reads_body_or_comments, reads_content) {
+      if (unit !~ /gh issue (view|list)/) return
+      is_view = (unit ~ /gh issue view/)
+      has_comments_flag = (unit ~ /--comments/)
+      has_json = match(unit, /--json[ \t]+[^ \t\n]+/)
+      jsonval = has_json ? substr(unit, RSTART, RLENGTH) : ""
+      reads_body_or_comments = has_json && (jsonval ~ /body/ || jsonval ~ /comments/)
+      reads_content = has_comments_flag || reads_body_or_comments || (is_view && !has_json)
+      if (reads_content && unit !~ /authorAssociation/) {
+        printf "%s:%d: gh issue view/list reads issue content without authorAssociation nearby\n", FILENAME, reportline
+      }
+    }
+    BEGIN { in_fence = 0; fence_buf = ""; fence_start = 0 }
+    /^```/ {
+      if (in_fence) {
+        check(fence_buf, fence_start)
+        in_fence = 0
+        fence_buf = ""
+      } else {
+        in_fence = 1
+        fence_buf = ""
+      }
+      next
+    }
+    in_fence {
+      if (fence_buf == "") fence_start = FNR
+      fence_buf = fence_buf "\n" $0
+      next
+    }
+    { check($0, FNR) }
+  ' "$file")"
+
+  if [[ -n "$violations" ]]; then
+    printf '%s\n' "$violations"
+    status=1
+  fi
+done
+
+exit "$status"
