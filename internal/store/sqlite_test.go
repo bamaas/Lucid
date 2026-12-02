@@ -4,6 +4,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func newTestStore(t *testing.T) *Store {
@@ -307,6 +310,72 @@ func TestNotesSharingWikiPath_AfterClose(t *testing.T) {
 	if err == nil {
 		t.Error("expected an error from NotesSharingWikiPath on a closed store")
 	}
+}
+
+// TestNotesByWikiPath covers Store.NotesByWikiPath directly: no match, one
+// match, multiple matches (duplicate wiki_path rows per issue #95), and a
+// different wiki_path that must not be returned.
+func TestNotesByWikiPath(t *testing.T) {
+	tests := []struct {
+		name     string
+		seed     func(t *testing.T, s *Store)
+		wikiPath string
+		want     []string
+	}{
+		{
+			name:     "no match returns empty",
+			seed:     func(t *testing.T, s *Store) {},
+			wikiPath: "wiki/foo.md",
+			want:     nil,
+		},
+		{
+			name: "one match",
+			seed: func(t *testing.T, s *Store) {
+				require.NoError(t, s.UpsertNote("notes/a/foo.md", "hash-a", "wiki/foo.md"))
+			},
+			wikiPath: "wiki/foo.md",
+			want:     []string{"notes/a/foo.md"},
+		},
+		{
+			name: "multiple matches for duplicate wiki_path rows (issue #95)",
+			seed: func(t *testing.T, s *Store) {
+				require.NoError(t, s.UpsertNote("notes/a/foo.md", "hash-a", "wiki/foo.md"))
+				require.NoError(t, s.UpsertNote("notes/b/foo.md", "hash-b", "wiki/foo.md"))
+			},
+			wikiPath: "wiki/foo.md",
+			want:     []string{"notes/a/foo.md", "notes/b/foo.md"},
+		},
+		{
+			name: "different wiki_path not returned",
+			seed: func(t *testing.T, s *Store) {
+				require.NoError(t, s.UpsertNote("notes/a/foo.md", "hash-a", "wiki/foo.md"))
+				require.NoError(t, s.UpsertNote("notes/b/bar.md", "hash-b", "wiki/bar.md"))
+			},
+			wikiPath: "wiki/bar.md",
+			want:     []string{"notes/b/bar.md"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestStore(t)
+			tt.seed(t, s)
+
+			got, err := s.NotesByWikiPath(tt.wikiPath)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tt.want, got)
+		})
+	}
+}
+
+// TestNotesByWikiPath_AfterClose mirrors TestNotesSharingWikiPath_AfterClose:
+// calling NotesByWikiPath on a closed store must return an error.
+func TestNotesByWikiPath_AfterClose(t *testing.T) {
+	s := newTestStore(t)
+	require.NoError(t, s.Close())
+
+	_, err := s.NotesByWikiPath("wiki/foo.md")
+	assert.Error(t, err)
 }
 
 func TestRepairDuplicateNoteWikiPaths_ClearsAllInGroup(t *testing.T) {

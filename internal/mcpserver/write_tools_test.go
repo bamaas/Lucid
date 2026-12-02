@@ -445,78 +445,30 @@ Last updated: 2024-01-15
 	}
 }
 
+// TestHandleDeletePage_NoteSlug exercises the notes/<slug> path form (the
+// note-path form, per issue #93): delete_page must resolve it to the note's
+// flat wiki copy and remove the note's own source file and record too.
 func TestHandleDeletePage_NoteSlug(t *testing.T) {
 	v, db, dir := setupWriteTestVault(t)
 
-	noteWiki := `---
-title: "My Note"
-tags: [test]
----
-
-# My Note
-Wiki copy of the note.
-`
-	// Notes always get a flat wiki copy at wiki/<slug>.md, never under
-	// wiki/notes/... (see server.go's resolveNoteWikiSlug).
-	if err := os.WriteFile(filepath.Join(dir, "wiki/my-note.md"), []byte(noteWiki), 0o644); err != nil {
-		t.Fatalf("writing wiki note: %v", err)
-	}
-
-	// Create the note's real source file under notes/.
-	if err := os.WriteFile(filepath.Join(dir, "notes/my-note.md"), []byte("# My Note\nSource content.\n"), 0o644); err != nil {
-		t.Fatalf("writing note source: %v", err)
-	}
-
-	// Add note record (note path is what gets stored).
+	writeDeleteFixture(t, dir, "wiki/my-note.md", noteWikiPage("My Note"))
+	writeDeleteFixture(t, dir, "notes/my-note.md", "# My Note\nSource content.\n")
+	writeDeleteFixture(t, dir, "index.md", "# Wiki Index\n\nLast updated: 2024-01-15\n\n## Pages\n\n- [[my-note]] — My Note [test]\n")
 	if err := db.UpsertNote("notes/my-note.md", "abc123", "wiki/my-note.md"); err != nil {
 		t.Fatalf("inserting note: %v", err)
 	}
 
-	indexContent := `# Wiki Index
-
-Last updated: 2024-01-15
-
-## Pages
-
-- [[my-note]] — My Note [test]
-`
-	if err := os.WriteFile(filepath.Join(dir, "index.md"), []byte(indexContent), 0o644); err != nil {
-		t.Fatalf("writing index: %v", err)
-	}
-
-	result, err := HandleDeletePage(v, db, "my-note")
+	result, err := HandleDeletePage(v, db, "notes/my-note")
 	if err != nil {
 		t.Fatalf("HandleDeletePage: %v", err)
 	}
 
-	// Wiki file should be deleted.
-	if _, err := os.Stat(filepath.Join(dir, "wiki/my-note.md")); !os.IsNotExist(err) {
-		t.Errorf("wiki note file should be deleted")
-	}
-
-	// The note's real source file should be deleted too.
-	if _, err := os.Stat(filepath.Join(dir, "notes/my-note.md")); !os.IsNotExist(err) {
-		t.Errorf("note source file should be deleted")
-	}
-
-	// Note DB record should be deleted.
-	_, found, err := db.GetNote("notes/my-note.md")
-	if err != nil {
-		t.Fatalf("getting note: %v", err)
-	}
-	if found {
-		t.Errorf("note record should be deleted")
-	}
-
-	// Index should not contain the slug.
-	idx, err := os.ReadFile(filepath.Join(dir, "index.md"))
-	if err != nil {
-		t.Fatalf("reading index: %v", err)
-	}
-	if strings.Contains(string(idx), "[[my-note]]") {
+	assertFileGone(t, dir, "wiki/my-note.md")
+	assertFileGone(t, dir, "notes/my-note.md")
+	assertNoteRecord(t, db, "notes/my-note.md", false)
+	if strings.Contains(readIndex(t, dir), "[[my-note]]") {
 		t.Errorf("index should not contain deleted note slug")
 	}
-
 	if result.Slug != "my-note" {
 		t.Errorf("result slug = %q, want %q", result.Slug, "my-note")
 	}
@@ -1435,6 +1387,14 @@ func TestIssue93_DeleteByNotePath(t *testing.T) {
 			if err := db.UpsertNote("notes/foo.md", "h1", "wiki/foo.md"); err != nil {
 				t.Fatalf("UpsertNote: %v", err)
 			}
+			// Seed an inbound edge (issue #93/#94 fix must still surface
+			// dangling refs) and an outbound edge (must be cleaned up too).
+			if err := db.UpsertEdgesFrom("other", "wikilink", []store.Edge{{FromSlug: "other", ToSlug: "foo", Type: "wikilink"}}); err != nil {
+				t.Fatalf("seeding inbound edge: %v", err)
+			}
+			if err := db.UpsertEdgesFrom("foo", "wikilink", []store.Edge{{FromSlug: "foo", ToSlug: "related", Type: "wikilink"}}); err != nil {
+				t.Fatalf("seeding outbound edge: %v", err)
+			}
 
 			result, err := HandleDeletePage(v, db, arg)
 			if err != nil {
@@ -1443,12 +1403,26 @@ func TestIssue93_DeleteByNotePath(t *testing.T) {
 			if result.Slug != "foo" {
 				t.Errorf("result.Slug = %q, want %q", result.Slug, "foo")
 			}
+			if len(result.DanglingRefs) != 1 || result.DanglingRefs[0] != "other" {
+				t.Errorf("DanglingRefs = %v, want [other]", result.DanglingRefs)
+			}
 			assertFileGone(t, dir, "wiki/foo.md")
 			assertFileGone(t, dir, "notes/foo.md")
 			if strings.Contains(readIndex(t, dir), "[[foo]]") {
 				t.Errorf("index should not contain [[foo]]")
 			}
 			assertNoteRecord(t, db, "notes/foo.md", false)
+
+			if inbound, err := db.GetInboundEdges("foo"); err != nil {
+				t.Fatalf("GetInboundEdges: %v", err)
+			} else if len(inbound) != 0 {
+				t.Errorf("expected no inbound edges for foo after delete, got %v", inbound)
+			}
+			if outbound, err := db.GetOutboundEdges("foo"); err != nil {
+				t.Fatalf("GetOutboundEdges: %v", err)
+			} else if len(outbound) != 0 {
+				t.Errorf("expected no outbound edges for foo after delete, got %v", outbound)
+			}
 		})
 	}
 
@@ -1463,6 +1437,14 @@ func TestIssue93_DeleteByNotePath(t *testing.T) {
 		if err := db.UpsertNote("notes/sub/foo.md", "h2", "wiki/foo-2.md"); err != nil {
 			t.Fatalf("UpsertNote: %v", err)
 		}
+		// Seed an inbound edge to the suffixed slug and an outbound edge
+		// from it, to verify both are collected/cleaned correctly.
+		if err := db.UpsertEdgesFrom("other", "wikilink", []store.Edge{{FromSlug: "other", ToSlug: "foo-2", Type: "wikilink"}}); err != nil {
+			t.Fatalf("seeding inbound edge: %v", err)
+		}
+		if err := db.UpsertEdgesFrom("foo-2", "wikilink", []store.Edge{{FromSlug: "foo-2", ToSlug: "related", Type: "wikilink"}}); err != nil {
+			t.Fatalf("seeding outbound edge: %v", err)
+		}
 
 		result, err := HandleDeletePage(v, db, "notes/sub/foo")
 		if err != nil {
@@ -1470,6 +1452,9 @@ func TestIssue93_DeleteByNotePath(t *testing.T) {
 		}
 		if result.Slug != "foo-2" {
 			t.Errorf("result.Slug = %q, want %q", result.Slug, "foo-2")
+		}
+		if len(result.DanglingRefs) != 1 || result.DanglingRefs[0] != "other" {
+			t.Errorf("DanglingRefs = %v, want [other]", result.DanglingRefs)
 		}
 		assertFileGone(t, dir, "wiki/foo-2.md")
 		assertFileGone(t, dir, "notes/sub/foo.md")
@@ -1482,6 +1467,17 @@ func TestIssue93_DeleteByNotePath(t *testing.T) {
 		}
 		if !strings.Contains(idx, "[[foo]]") {
 			t.Errorf("index should still contain unrelated [[foo]]")
+		}
+
+		if inbound, err := db.GetInboundEdges("foo-2"); err != nil {
+			t.Fatalf("GetInboundEdges: %v", err)
+		} else if len(inbound) != 0 {
+			t.Errorf("expected no inbound edges for foo-2 after delete, got %v", inbound)
+		}
+		if outbound, err := db.GetOutboundEdges("foo-2"); err != nil {
+			t.Fatalf("GetOutboundEdges: %v", err)
+		} else if len(outbound) != 0 {
+			t.Errorf("expected no outbound edges for foo-2 after delete, got %v", outbound)
 		}
 	})
 }
@@ -1531,10 +1527,222 @@ func TestIssue94_DeletePageRemovesNoteSource(t *testing.T) {
 		assertFileGone(t, dir, "notes/b/foo.md")
 		assertFileGone(t, dir, "wiki/foo-2.md")
 		assertFileKept(t, dir, "notes/a/foo.md", noteA)
-		if _, err := os.Stat(filepath.Join(dir, "wiki/foo.md")); err != nil {
-			t.Errorf("wiki/foo.md should still exist: %v", err)
-		}
+		assertFileKept(t, dir, "wiki/foo.md", noteWikiPage("Foo"))
 		assertNoteRecord(t, db, "notes/b/foo.md", false)
 		assertNoteRecord(t, db, "notes/a/foo.md", true)
+
+		idx := readIndex(t, dir)
+		if !strings.Contains(idx, "[[foo]]") {
+			t.Errorf("index should still contain [[foo]]")
+		}
+		if strings.Contains(idx, "[[foo-2]]") {
+			t.Errorf("index should no longer contain [[foo-2]]")
+		}
 	})
+
+	t.Run("duplicate wiki_path owners are both deleted (issue #95)", func(t *testing.T) {
+		v, db, dir := setupWriteTestVault(t)
+		writeDeleteFixture(t, dir, "notes/a/foo.md", "# Foo\n\nNote A.\n")
+		writeDeleteFixture(t, dir, "notes/b/foo.md", "# Foo\n\nNote B.\n")
+		writeDeleteFixture(t, dir, "wiki/foo.md", noteWikiPage("Foo"))
+		writeDeleteFixture(t, dir, "index.md", "# Wiki Index\n\n## Pages\n\n- [[foo]] — Foo [test]\n")
+		// Both records share the same wiki_path — the bug behind issue #95.
+		if err := db.UpsertNote("notes/a/foo.md", "h1", "wiki/foo.md"); err != nil {
+			t.Fatalf("UpsertNote a: %v", err)
+		}
+		if err := db.UpsertNote("notes/b/foo.md", "h2", "wiki/foo.md"); err != nil {
+			t.Fatalf("UpsertNote b: %v", err)
+		}
+
+		if _, err := HandleDeletePage(v, db, "foo"); err != nil {
+			t.Fatalf("HandleDeletePage: %v", err)
+		}
+
+		assertFileGone(t, dir, "notes/a/foo.md")
+		assertFileGone(t, dir, "notes/b/foo.md")
+		assertFileGone(t, dir, "wiki/foo.md")
+		assertNoteRecord(t, db, "notes/a/foo.md", false)
+		assertNoteRecord(t, db, "notes/b/foo.md", false)
+	})
+}
+
+// TestHandleDeletePage_NotePathWithoutRecord: a notes/<slug> argument with no
+// backing note record must fail without touching any files or the index.
+func TestHandleDeletePage_NotePathWithoutRecord(t *testing.T) {
+	v, db, dir := setupWriteTestVault(t)
+	const noteContent = "# Ghost\n\nBody.\n"
+	writeDeleteFixture(t, dir, "notes/ghost.md", noteContent)
+	writeDeleteFixture(t, dir, "wiki/ghost.md", noteWikiPage("Ghost"))
+	writeDeleteFixture(t, dir, "index.md", "# Wiki Index\n\n## Pages\n\n- [[ghost]] — Ghost [test]\n")
+
+	_, err := HandleDeletePage(v, db, "notes/ghost")
+	if err == nil {
+		t.Fatalf("expected an error for a notes/ path without a DB record")
+	}
+	if !strings.Contains(err.Error(), "not found") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "not found")
+	}
+
+	assertFileKept(t, dir, "notes/ghost.md", noteContent)
+	assertFileKept(t, dir, "wiki/ghost.md", noteWikiPage("Ghost"))
+	if !strings.Contains(readIndex(t, dir), "[[ghost]]") {
+		t.Errorf("index entry should be unchanged")
+	}
+}
+
+// TestHandleDeletePage_BookmarkSlugDoesNotMatchUnrelatedNote guards against
+// deriving a note's own file path from the wiki slug: an unrelated
+// notes/foo.md on disk must never be treated as the owner of wiki/foo.md
+// just because the slug happens to match. Only NotesByWikiPath's wiki_path
+// column decides ownership (issue #93/#94).
+func TestHandleDeletePage_BookmarkSlugDoesNotMatchUnrelatedNote(t *testing.T) {
+	t.Run("unrelated note has a record pointing elsewhere", func(t *testing.T) {
+		v, db, dir := setupWriteTestVault(t)
+		const unrelatedNote = "# Foo\n\nUnrelated note.\n"
+		writeDeleteFixture(t, dir, "wiki/foo.md", noteWikiPage("Foo"))
+		writeDeleteFixture(t, dir, "raw/foo.md", "raw content\n")
+		writeDeleteFixture(t, dir, "notes/foo.md", unrelatedNote)
+		writeDeleteFixture(t, dir, "wiki/foo-2.md", noteWikiPage("Foo 2"))
+		writeDeleteFixture(t, dir, "index.md",
+			"# Wiki Index\n\n## Pages\n\n- [[foo]] — Foo [test]\n- [[foo-2]] — Foo 2 [test]\n")
+		if err := db.UpsertBookmark(&store.BookmarkRecord{
+			WikiPath:      "wiki/foo.md",
+			RawPath:       "raw/foo.md",
+			Title:         "Foo",
+			URL:           "https://example.com/foo",
+			URLNormalized: "https://example.com/foo",
+			ProcessedAt:   time.Now(),
+		}); err != nil {
+			t.Fatalf("UpsertBookmark: %v", err)
+		}
+		if err := db.UpsertNote("notes/foo.md", "h1", "wiki/foo-2.md"); err != nil {
+			t.Fatalf("UpsertNote: %v", err)
+		}
+
+		if _, err := HandleDeletePage(v, db, "foo"); err != nil {
+			t.Fatalf("HandleDeletePage: %v", err)
+		}
+
+		assertFileKept(t, dir, "notes/foo.md", unrelatedNote)
+		assertNoteRecord(t, db, "notes/foo.md", true)
+		rec, err := db.GetBookmarkByURL("https://example.com/foo")
+		if err != nil {
+			t.Fatalf("GetBookmarkByURL: %v", err)
+		}
+		if rec != nil {
+			t.Errorf("bookmark record should be deleted")
+		}
+	})
+
+	t.Run("unrelated note has no record at all", func(t *testing.T) {
+		v, db, dir := setupWriteTestVault(t)
+		const unrelatedNote = "# Foo\n\nUnrelated, untracked note.\n"
+		writeDeleteFixture(t, dir, "wiki/foo.md", noteWikiPage("Foo"))
+		writeDeleteFixture(t, dir, "raw/foo.md", "raw content\n")
+		writeDeleteFixture(t, dir, "notes/foo.md", unrelatedNote)
+		writeDeleteFixture(t, dir, "index.md", "# Wiki Index\n\n## Pages\n\n- [[foo]] — Foo [test]\n")
+		if err := db.UpsertBookmark(&store.BookmarkRecord{
+			WikiPath:      "wiki/foo.md",
+			RawPath:       "raw/foo.md",
+			Title:         "Foo",
+			URL:           "https://example.com/foo-notrack",
+			URLNormalized: "https://example.com/foo-notrack",
+			ProcessedAt:   time.Now(),
+		}); err != nil {
+			t.Fatalf("UpsertBookmark: %v", err)
+		}
+
+		if _, err := HandleDeletePage(v, db, "foo"); err != nil {
+			t.Fatalf("HandleDeletePage: %v", err)
+		}
+
+		assertFileKept(t, dir, "notes/foo.md", unrelatedNote)
+		assertNoteRecord(t, db, "notes/foo.md", false)
+		rec, err := db.GetBookmarkByURL("https://example.com/foo-notrack")
+		if err != nil {
+			t.Fatalf("GetBookmarkByURL: %v", err)
+		}
+		if rec != nil {
+			t.Errorf("bookmark record should be deleted")
+		}
+	})
+}
+
+// TestHandleDeletePage_NoteSourceAlreadyMissing: if the note record exists
+// but its source file is already gone from disk, deletion still succeeds and
+// cleans up the wiki file, index entry, and record.
+func TestHandleDeletePage_NoteSourceAlreadyMissing(t *testing.T) {
+	v, db, dir := setupWriteTestVault(t)
+	writeDeleteFixture(t, dir, "wiki/x.md", noteWikiPage("X"))
+	writeDeleteFixture(t, dir, "index.md", "# Wiki Index\n\n## Pages\n\n- [[x]] — X [test]\n")
+	if err := db.UpsertNote("notes/x.md", "h1", "wiki/x.md"); err != nil {
+		t.Fatalf("UpsertNote: %v", err)
+	}
+	// notes/x.md is intentionally never written to disk.
+
+	result, err := HandleDeletePage(v, db, "x")
+	if err != nil {
+		t.Fatalf("HandleDeletePage: %v", err)
+	}
+	if result.Slug != "x" {
+		t.Errorf("result.Slug = %q, want %q", result.Slug, "x")
+	}
+	assertFileGone(t, dir, "wiki/x.md")
+	if strings.Contains(readIndex(t, dir), "[[x]]") {
+		t.Errorf("index should not contain [[x]]")
+	}
+	assertNoteRecord(t, db, "notes/x.md", false)
+}
+
+// TestHandleDeletePage_NoteSourceDeleteFailureAborts: if deleting the note's
+// source file fails (e.g. it is actually a non-empty directory, so
+// os.Remove returns an error other than "not exist"), the whole delete must
+// abort before touching the wiki file, index, or DB records.
+func TestHandleDeletePage_NoteSourceDeleteFailureAborts(t *testing.T) {
+	v, db, dir := setupWriteTestVault(t)
+	wikiPage := noteWikiPage("X")
+	writeDeleteFixture(t, dir, "wiki/x.md", wikiPage)
+	writeDeleteFixture(t, dir, "index.md", "# Wiki Index\n\n## Pages\n\n- [[x]] — X [test]\n")
+	if err := db.UpsertNote("notes/x.md", "h1", "wiki/x.md"); err != nil {
+		t.Fatalf("UpsertNote: %v", err)
+	}
+	// Make notes/x.md a non-empty directory so os.Remove fails with
+	// something other than "not exist".
+	if err := os.MkdirAll(filepath.Join(dir, "notes/x.md", "child"), 0o755); err != nil {
+		t.Fatalf("creating notes/x.md as a directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes/x.md", "child", "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("writing file inside notes/x.md: %v", err)
+	}
+
+	_, err := HandleDeletePage(v, db, "x")
+	if err == nil {
+		t.Fatalf("expected an error when the note source delete fails")
+	}
+
+	assertFileKept(t, dir, "wiki/x.md", wikiPage)
+	if !strings.Contains(readIndex(t, dir), "[[x]]") {
+		t.Errorf("index entry should be unchanged")
+	}
+	assertNoteRecord(t, db, "notes/x.md", true)
+}
+
+// TestHandleDeletePage_NoteRecordEmptyWikiPath: a note record with an empty
+// wiki_path must fail rather than resolve to a bogus "wiki/.md" page, and
+// must not delete anything.
+func TestHandleDeletePage_NoteRecordEmptyWikiPath(t *testing.T) {
+	v, db, dir := setupWriteTestVault(t)
+	const noteContent = "# Blank\n\nBody.\n"
+	writeDeleteFixture(t, dir, "notes/blank.md", noteContent)
+	if err := db.UpsertNote("notes/blank.md", "h1", ""); err != nil {
+		t.Fatalf("UpsertNote: %v", err)
+	}
+
+	_, err := HandleDeletePage(v, db, "notes/blank")
+	if err == nil {
+		t.Fatalf("expected an error for a note record with an empty wiki_path")
+	}
+
+	assertFileKept(t, dir, "notes/blank.md", noteContent)
+	assertNoteRecord(t, db, "notes/blank.md", true)
 }
