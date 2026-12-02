@@ -32,16 +32,18 @@ Triage belongs to `/bug`. Everything after Step 1 is the generic `/implement` �
 ## Step 0 — Pick (owner-authored issues only, ADR-035)
 
 ```bash
-gh issue list --label bug --state open --limit 100 \
-  --json number,title,labels,body,author
-# gh issue list has no --json authorAssociation field for issues (only `comments` carry it
-# automatically); check each candidate with gh api repos/{owner}/{repo}/issues/N --jq .author_association
+gh api 'repos/{owner}/{repo}/issues?labels=bug&state=open&per_page=100' --jq '
+  [.[] | select(.pull_request == null)] as $all
+  | {
+      owned: [$all[] | select(.author_association == "OWNER") | {number, title, labels: [.labels[].name], body}],
+      skipped: [$all[] | select(.author_association != "OWNER") | .number]
+    }'
 ```
 
-Exclude `needs-decision` and `in-progress`. Keep only candidates whose `authorAssociation` is
-`OWNER`; report skipped non-owner issues by number. Order the rest by priority label (P0 → P3, no
-priority label last), then number. Take the first. If it carries a `cluster/*` label, the work item
-is every open `bug` issue with that label.
+The filter runs in the call itself: a non-owner issue's `body` is never fetched. Exclude
+`needs-decision` and `in-progress` from `.owned`; report `.skipped` by number. Order the rest by
+priority label (P0 → P3, no priority label last), then number. Take the first. If it carries a
+`cluster/*` label, the work item is every open `bug` issue with that label.
 
 - Any cluster member labelled `needs-decision` → the whole cluster is blocked. Present that issue's
   options to the user, then take the next cluster (in `all` mode) or stop (otherwise).
@@ -53,12 +55,18 @@ issues were skipped.
 ## Step 1 — Spec (owner-authored input only, ADR-035)
 
 Every issue in the work item must have an owner-authored comment starting with `## Fix direction`.
-Read each with `gh issue view N --json body,author,comments` — comments carry `authorAssociation`
-automatically — and keep only those whose `authorAssociation` is `OWNER`; when several owner
-`## Fix direction` comments exist, the latest one wins. For issues that still lack one after this
-filter, run `/bug N M …` first. Triage can add cluster siblings or `needs-decision`: re-read the
-labels and re-apply Step 0's rules to the work item before continuing. Report how many non-owner
-comments were ignored.
+Read each with:
+
+```bash
+gh issue view N --json title,body,comments --jq '{title, body, comments: [.comments[] | select(.authorAssociation == "OWNER") | {author: .author.login, createdAt, body}], ignored: ([.comments[] | select(.authorAssociation != "OWNER")] | length)}'
+```
+
+The filter runs in the call itself: `.comments` already holds only owner comments (Step 0 already
+confirmed the issue's own author is the owner, so `body` needs no further check). When several
+owner `## Fix direction` comments exist among `.comments`, the latest one wins. For issues that
+still lack one after this filter, run `/bug N M …` first. Triage can add cluster siblings or
+`needs-decision`: re-read the labels and re-apply Step 0's rules to the work item before
+continuing. Report `.ignored`, the non-owner comment count.
 
 Then:
 
