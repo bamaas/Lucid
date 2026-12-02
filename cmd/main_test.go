@@ -1006,7 +1006,175 @@ func TestIssue96_ReEnrichPreservesRelatedAndSyncsEdges(t *testing.T) {
 		assertContains(t, pageA2, "[[b]] — shared tags:")
 		assertOutboundEdges(t, db, "a2", mcpserver.ParseWikiLinks(pageA2))
 		assertOutboundEdges(t, db, "a2", []string{"b", "c"})
+
+		// Old slug's wiki file must be gone, not left behind as a stale dupe.
+		if _, err := os.Stat(filepath.Join(tmpDir, "wiki", "a.md")); !os.IsNotExist(err) {
+			t.Errorf("expected wiki/a.md to be deleted after slug change, stat err = %v", err)
+		}
+
+		// Index must drop the old slug and carry the new one (see
+		// TestRunPollCycle_InboxAndNotes for this same index.md pattern).
+		indexContent := readFile(t, filepath.Join(tmpDir, "index.md"))
+		assertNotContains(t, indexContent, "[[a]]")
+		assertContains(t, indexContent, "[[a2]]")
+
+		// Auto-linking must re-run with the new slug: page b's backlink
+		// should now point at a2, mirroring the "same slug" subtest's check
+		// of page b's [[a]] line.
+		pageB := readFile(t, filepath.Join(tmpDir, "wiki", "b.md"))
+		assertContains(t, pageB, "[[a2]] — shared tags:")
 	})
+}
+
+// TestIssue96_InboxReprocessPreservesRelated: dropping a URL into the inbox
+// a second time (the inbox-side counterpart to re-enrich) must also carry
+// over the auto-linked ## Related lines other pages already added, via
+// processInboxItem's own call to carryOverRelatedLines (cmd/main.go ~464-468),
+// and must re-sync outbound edges from the merged content.
+func TestIssue96_InboxReprocessPreservesRelated(t *testing.T) {
+	const (
+		urlA = "https://example.com/inbox-alpha"
+		urlB = "https://example.com/inbox-beta"
+	)
+
+	wikiPage := func(title, url, body string) string {
+		return "---\ntitle: \"" + title + "\"\nsource: \"" + url + "\"\ndate_saved: 2024-01-01\n" +
+			"tags:\n  - golang\n  - testing\ntype: bookmark\n---\n\n# " + title + "\n\n" +
+			"## Summary\n" + body + "\n\n## Key Takeaways\n- Takeaway\n"
+	}
+
+	tmpDir := t.TempDir()
+	v := vault.New(tmpDir)
+	if err := v.Init(); err != nil {
+		t.Fatalf("vault init: %v", err)
+	}
+	db, err := store.New(filepath.Join(tmpDir, ".lucidvault.db"))
+	if err != nil {
+		t.Fatalf("store init: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	jinaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(scrapedContentFixture))
+	}))
+	t.Cleanup(jinaServer.Close)
+	sc := scraper.New()
+	sc.SetBaseURL(jinaServer.URL + "/")
+	offlineScrapeFallbacks(t, sc)
+
+	// reprocessPhase flips once A has been dropped into the inbox a second
+	// time, so the enrich backend returns different content for A's
+	// reprocessing — content that, like the first pass, has no ## Related
+	// section of its own (that section only ever comes from auto-linking).
+	var reprocessPhase atomic.Bool
+	enrichServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqBody, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading enrich request: %v", err)
+		}
+		switch {
+		case reprocessPhase.Load():
+			writeChatCompletion(t, w, wikiPage("A", urlA, "Reprocessed A with brand new content."))
+		case strings.Contains(string(reqBody), urlA):
+			writeChatCompletion(t, w, wikiPage("A", urlA, "Original A content."))
+		default:
+			writeChatCompletion(t, w, wikiPage("B", urlB, "Original B content."))
+		}
+	}))
+	t.Cleanup(enrichServer.Close)
+	en := enrich.NewClient("test-key", "test-model", 0, 0)
+	en.SetBaseURL(enrichServer.URL)
+
+	// Process A then B so B's auto-link pass appends a backlink to A.
+	writeInboxFile(t, tmpDir, "a.md", "---\ntitle: A\n---\n"+urlA+"\n")
+	writeInboxFile(t, tmpDir, "b.md", "---\ntitle: B\n---\n"+urlB+"\n")
+	processInbox(context.Background(), sc, en, db, v)
+
+	pageA := readFile(t, filepath.Join(tmpDir, "wiki", "a.md"))
+	if !strings.Contains(pageA, "[[b]] — shared tags:") {
+		t.Fatalf("fixture: expected page a to have an auto-linked [[b]] line, got:\n%s", pageA)
+	}
+
+	// Drop A's URL into the inbox again (see TestProcessInbox_ReprocessingOverwrites
+	// for this same re-drop pattern) so processInboxItem runs a second time
+	// for slug "a", this time with enrich output carrying no Related section.
+	reprocessPhase.Store(true)
+	writeInboxFile(t, tmpDir, "a.md", "---\ntitle: A\n---\n"+urlA+"\n")
+	processInbox(context.Background(), sc, en, db, v)
+
+	pageA = readFile(t, filepath.Join(tmpDir, "wiki", "a.md"))
+	assertContains(t, pageA, "Reprocessed A with brand new content")
+	assertContains(t, pageA, "[[b]] — shared tags:")
+
+	// Confirms syncEdgesFromContent ran on the merged/final content, not the
+	// raw pre-merge enrich output.
+	assertOutboundEdges(t, db, "a", mcpserver.ParseWikiLinks(pageA))
+	assertOutboundEdges(t, db, "a", []string{"b"})
+}
+
+// NOTE: processInboxItem carries over ## Related lines from whatever page
+// already exists at the new item's slug, unconditionally — unlike
+// processNotes, which only carries over when the slug's existing content
+// hash matches a known note. This pins the current, possibly-unintended
+// behavior for a slug collision between two unrelated URLs (test-reviewer
+// finding #2 on #96); it is not a fix, so a future change to this behavior
+// should show up here as a deliberate, visible diff.
+func TestIssue96_InboxCarriesOverFromAnySlugCollision(t *testing.T) {
+	const (
+		urlFirst  = "https://example.com/collision-first"
+		urlSecond = "https://example.com/collision-second"
+	)
+
+	wikiPage := func(title, url, body string) string {
+		return "---\ntitle: \"" + title + "\"\nsource: \"" + url + "\"\ndate_saved: 2024-01-01\n" +
+			"tags:\n  - golang\n  - testing\ntype: bookmark\n---\n\n# " + title + "\n\n" +
+			"## Summary\n" + body + "\n\n## Key Takeaways\n- Takeaway\n"
+	}
+
+	tmpDir, db, v, sc, _ := setupTestEnv(t)
+
+	var secondPhase atomic.Bool
+	enrichServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqBody, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading enrich request: %v", err)
+		}
+		switch {
+		case secondPhase.Load():
+			writeChatCompletion(t, w, wikiPage("Collision", urlSecond, "Second URL, unrelated content."))
+		case strings.Contains(string(reqBody), urlFirst):
+			writeChatCompletion(t, w, wikiPage("Collision", urlFirst, "First URL original content."))
+		default:
+			writeChatCompletion(t, w, wikiPage("Other", "https://example.com/other", "Other page content."))
+		}
+	}))
+	t.Cleanup(enrichServer.Close)
+	en := enrich.NewClient("test-key", "test-model", 0, 0)
+	en.SetBaseURL(enrichServer.URL)
+
+	// Process an unrelated "other" bookmark and the first "collision" bookmark
+	// so the other page auto-links a backlink onto the collision slug's page.
+	writeInboxFile(t, tmpDir, "other.md", "---\ntitle: Other\n---\nhttps://example.com/other\n")
+	writeInboxFile(t, tmpDir, "first.md", "---\ntitle: Collision\n---\n"+urlFirst+"\n")
+	processInbox(context.Background(), sc, en, db, v)
+
+	pageFirst := readFile(t, filepath.Join(tmpDir, "wiki", "collision.md"))
+	if !strings.Contains(pageFirst, "[[other]] — shared tags:") {
+		t.Fatalf("fixture: expected page collision to have an auto-linked [[other]] line, got:\n%s", pageFirst)
+	}
+
+	// A second, DIFFERENT URL whose title generates the same slug
+	// ("collision") now gets processed for the first time (it is not the
+	// same bookmark being reprocessed).
+	secondPhase.Store(true)
+	writeInboxFile(t, tmpDir, "second.md", "---\ntitle: Collision\n---\n"+urlSecond+"\n")
+	processInbox(context.Background(), sc, en, db, v)
+
+	pageSecond := readFile(t, filepath.Join(tmpDir, "wiki", "collision.md"))
+	assertContains(t, pageSecond, "Second URL, unrelated content")
+	// Pinning the current actual behavior: the unrelated page's auto-linked
+	// Related line is carried over onto the colliding second URL's page too.
+	assertContains(t, pageSecond, "[[other]] — shared tags:")
 }
 
 // assertOutboundEdges checks that slug's outbound edges point at exactly the
