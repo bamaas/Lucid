@@ -1,3 +1,9 @@
+## v2.3.4 (2026-12-02)
+
+### Fix
+
+- **mcpserver**: reject MCP slugs that escape wiki/ or notes/ (#126)
+
 ## v2.3.3 (2026-12-02)
 
 ### Fix
