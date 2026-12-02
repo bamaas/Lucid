@@ -3,14 +3,17 @@
 set -euo pipefail
 
 # ADR-035: /bug and /fix must only trust owner-authored issue input. Any `gh issue
-# view`/`gh issue list` call, `gh search issues` call, or `gh api .../issues...` call
-# that reads an issue's body or comments (or, for `view`, defaults to the full issue)
-# must carry `authorAssociation` (gh's camelCase field) or `author_association` (the
-# REST snake_case field) nearby, so a future edit can't silently reintroduce an
-# unfiltered read. "Nearby" is the same line, or the same fenced code block when the
-# call lives inside one; a `#`-comment line never counts, so a stray mention can't
-# satisfy the check without a real filter. Inside a fenced block, each `gh` call is
-# checked up to the next one, so one filtered call can't cover an unfiltered sibling.
+# view`/`gh issue list` call, `gh search issues` call, or `gh api` call that touches
+# "issue" and reads an issue's body or comments (or, for `view`, defaults to the full
+# issue) must carry `authorAssociation` (gh's camelCase field) or `author_association`
+# (the REST snake_case field) nearby, so a future edit can't silently reintroduce an
+# unfiltered read. "Nearby" is the same inline code span, the same line outside a code
+# span, or the same fenced code block when the call lives inside one. A `#`-comment
+# (a whole line, or a trailing `# ...` with no quote character after it) never counts,
+# so a stray mention can't satisfy the check without a real filter. Inside a fenced
+# block, each `gh` call is checked up to the next one, so one filtered call can't
+# cover an unfiltered sibling; outside a fence, each backtick-quoted code span is
+# checked on its own, so prose around it can't do the same.
 
 status=0
 
@@ -18,10 +21,8 @@ for file in .claude/commands/*.md; do
   violations="$(awk '
     function check(unit, base_line,    nlines, i, raw, trimmed, stripped, remaining, pos,
                     nstarts, starts, k, seg_start, seg_end, seg, is_view, has_comments_flag,
-                    has_json, jsonval, reads_body_or_comments, is_api_issues, reads_content,
-                    pre, lineno) {
-      # Drop full-line comments: a dead "# ... authorAssociation ..." note must not
-      # satisfy the check, and a commented-out `gh` call is not a real invocation.
+                    has_json, jsonval, reads_body_or_comments, is_api, mentions_issue,
+                    reads_content) {
       nlines = split(unit, lines, "\n")
       stripped = ""
       for (i = 1; i <= nlines; i++) {
@@ -29,13 +30,16 @@ for file in .claude/commands/*.md; do
         trimmed = raw
         gsub(/^[ \t>]*/, "", trimmed)
         if (trimmed ~ /^#/) continue
+        # A real end-of-line comment is never followed by a quote character; drop it
+        # so a stray "# ... authorAssociation ..." cannot satisfy the check.
+        sub(/[ \t]+#[^\047\042]*$/, "", raw)
         stripped = stripped raw "\n"
       }
 
       nstarts = 0
       remaining = stripped
       pos = 0
-      while (match(remaining, /gh (issue (view|list)|search issues|api [^ \t\n]*issues)/)) {
+      while (match(remaining, /gh (issue (view|list)|search issues|api)/)) {
         nstarts++
         starts[nstarts] = pos + RSTART
         pos += RSTART + RLENGTH - 1
@@ -53,18 +57,17 @@ for file in .claude/commands/*.md; do
         has_json = match(seg, /--json[ \t=]+[^ \t\n]+/)
         jsonval = has_json ? substr(seg, RSTART, RLENGTH) : ""
         reads_body_or_comments = has_json && (jsonval ~ /body/ || jsonval ~ /comments/)
-        is_api_issues = (seg ~ /gh api [^ \t\n]*issues/)
-        reads_content = has_comments_flag || reads_body_or_comments || (is_view && !has_json) || is_api_issues
+        is_api = (seg ~ /^gh api/)
+        mentions_issue = (seg ~ /issue/)
+        reads_content = has_comments_flag || reads_body_or_comments || (is_view && !has_json) || (is_api && mentions_issue)
 
         if (reads_content && seg !~ /authorAssociation|author_association/) {
-          pre = substr(stripped, 1, seg_start - 1)
-          lineno = base_line + gsub(/\n/, "\n", pre)
-          printf "%s:%d: gh issue/search/api call reads issue content without authorAssociation nearby\n", FILENAME, lineno
+          printf "%s:%d: gh issue/search/api call reads issue content without authorAssociation nearby\n", FILENAME, base_line
         }
       }
     }
     BEGIN { in_fence = 0; fence_buf = ""; fence_start = 0 }
-    /^[ \t>]*```/ {
+    /^[ \t>]*(```|~~~)/ {
       if (in_fence) {
         check(fence_buf, fence_start)
         in_fence = 0
@@ -78,6 +81,15 @@ for file in .claude/commands/*.md; do
     in_fence {
       if (fence_buf == "") fence_start = FNR
       fence_buf = fence_buf "\n" $0
+      next
+    }
+    /`/ {
+      rest = $0
+      while (match(rest, /`[^`]+`/)) {
+        s = RSTART; l = RLENGTH
+        check(substr(rest, s + 1, l - 2), FNR)
+        rest = substr(rest, s + l)
+      }
       next
     }
     { check($0, FNR) }
