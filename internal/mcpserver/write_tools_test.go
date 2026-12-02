@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1866,8 +1867,29 @@ func TestIssue124_SlugPathTraversalRejected(t *testing.T) {
 			t.Run(h.name+" "+slug, func(t *testing.T) {
 				v, db, dir := setup(t)
 
-				if err := h.call(v, db, slug); err == nil {
-					t.Errorf("%s(%q): expected error, got nil", h.name, slug)
+				// wantErr pins the expected error to validateWikiSlug's own
+				// output for this exact slug. Several of these slugs (e.g.
+				// "a/b", `..\index`) don't resolve to any fixture on disk,
+				// so a bare err != nil check would pass just as well on a
+				// reverted fix via an unrelated "not found" error. Matching
+				// the validator's exact message proves the rejection came
+				// from validateWikiSlug itself, independent of what files
+				// happen to exist.
+				wantErr := validateWikiSlug(slug)
+				if wantErr == nil {
+					t.Fatalf("validateWikiSlug(%q) = nil; test assumptions are stale", slug)
+				}
+
+				err := h.call(v, db, slug)
+				if err == nil {
+					t.Fatalf("%s(%q): expected error, got nil", h.name, slug)
+				}
+				if err.Error() != wantErr.Error() {
+					t.Errorf("%s(%q): error = %q, want validateWikiSlug's error %q", h.name, slug, err.Error(), wantErr.Error())
+				}
+				quoted := fmt.Sprintf("%q", slug)
+				if !strings.Contains(err.Error(), quoted) {
+					t.Errorf("%s(%q): error %q does not name the rejected slug", h.name, slug, err.Error())
 				}
 				assertFileKept(t, dir, "notes/foo.md", noteContent)
 				assertFileKept(t, dir, "index.md", indexContent)
@@ -1894,4 +1916,52 @@ func TestIssue124_SlugPathTraversalRejected(t *testing.T) {
 		}
 		assertNoteRecord(t, db, "notes/foo.md", false)
 	})
+}
+
+// TestIssue124_DeleteTarget_NoteWikiPathTraversalRejected exercises the
+// defence-in-depth check inside resolveDeleteTarget's notes/-branch: even if
+// a note record's own wiki_path column somehow escapes wiki/ (bad data from
+// elsewhere, not reachable via the public API today), delete_page must
+// reject it via validateWikiSlug rather than deriving a slug from it and
+// joining that into a file path (issue #124).
+func TestIssue124_DeleteTarget_NoteWikiPathTraversalRejected(t *testing.T) {
+	tests := []struct {
+		name     string
+		wikiPath string
+		wantSlug string // the slug validateWikiSlug will see, for the expected error
+	}{
+		{"wiki_path escapes via dotdot", "wiki/../index.md", "../index"},
+		{"wiki_path contains a subfolder", "wiki/a/b.md", "a/b"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v, db, dir := setupWriteTestVault(t)
+			const noteContent = "# Evil\n\nBody.\n"
+			writeDeleteFixture(t, dir, "notes/evil.md", noteContent)
+			writeDeleteFixture(t, dir, "index.md", "# Wiki Index\n\n## Pages\n\n")
+
+			if err := db.UpsertNote("notes/evil.md", "h1", tt.wikiPath); err != nil {
+				t.Fatalf("UpsertNote: %v", err)
+			}
+
+			_, err := HandleDeletePage(v, db, "notes/evil")
+			if err == nil {
+				t.Fatal("expected an error for a note record with an escaping wiki_path")
+			}
+
+			wantSlugErr := validateWikiSlug(tt.wantSlug)
+			if wantSlugErr == nil {
+				t.Fatalf("validateWikiSlug(%q) = nil; test assumptions are stale", tt.wantSlug)
+			}
+			wantErr := fmt.Sprintf("note %q has invalid wiki path: %s", "notes/evil.md", wantSlugErr.Error())
+			if err.Error() != wantErr {
+				t.Errorf("error = %q, want %q", err.Error(), wantErr)
+			}
+
+			assertFileKept(t, dir, "notes/evil.md", noteContent)
+			assertFileKept(t, dir, "index.md", "# Wiki Index\n\n## Pages\n\n")
+			assertNoteRecord(t, db, "notes/evil.md", true)
+		})
+	}
 }

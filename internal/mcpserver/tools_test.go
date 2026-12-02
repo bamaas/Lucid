@@ -108,6 +108,22 @@ Full raw scraped content of the Kubernetes networking article goes here.
 It is much longer than the wiki summary.
 `
 
+// testNoteDeepSubfolder and testNoteDeepTopLevel deliberately share a file
+// stem ("deep.md") at two different depths under notes/ so a test can prove
+// that filepath.Clean("notes/sub/../deep.md") -> "notes/deep.md" actually
+// resolves to the top-level file's content, not the subfolder one's
+// (issue #124 — subfolders under notes/ must stay allowed, but cleaning
+// must still resolve to the real target).
+const testNoteDeepSubfolder = `# Deep
+
+Subfolder note.
+`
+
+const testNoteDeepTopLevel = `# Deep Top
+
+Top-level note with the same file stem.
+`
+
 // setupTestVault creates a temporary vault directory with fixture files
 // and returns a *vault.Vault and the temp directory path.
 func setupTestVault(t *testing.T) (*vault.Vault, string) {
@@ -124,11 +140,11 @@ func setupTestVault(t *testing.T) (*vault.Vault, string) {
 
 	// Write fixture files.
 	fixtures := map[string]string{
-		"soul.md":  testSoulContent,
-		"index.md": testIndexContent,
+		"soul.md":                       testSoulContent,
+		"index.md":                      testIndexContent,
 		"wiki/kubernetes-networking.md": testWikiKubernetesNetworking,
-		"wiki/gitops.md":               testWikiGitops,
-		"notes/aks-thoughts.md":        testNoteContent,
+		"wiki/gitops.md":                testWikiGitops,
+		"notes/aks-thoughts.md":         testNoteContent,
 		"raw/2024-01-15-kubernetes-networking.md": testRawContent,
 	}
 
@@ -492,6 +508,50 @@ func TestHandleReadNote(t *testing.T) {
 			t.Error("expected error for path traversal attempt")
 		}
 	})
+
+	// These two cases use their own isolated vault (rather than the shared
+	// setupTestVault fixtures) so adding notes/sub/deep.md and notes/deep.md
+	// doesn't perturb note counts asserted by unrelated tests that share
+	// that fixture set (e.g. TestHandleVaultOverview).
+	deepDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(deepDir, "notes/sub"), 0o755); err != nil {
+		t.Fatalf("creating notes/sub dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(deepDir, "notes/sub/deep.md"), []byte(testNoteDeepSubfolder), 0o644); err != nil {
+		t.Fatalf("writing notes/sub/deep.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(deepDir, "notes/deep.md"), []byte(testNoteDeepTopLevel), 0o644); err != nil {
+		t.Fatalf("writing notes/deep.md: %v", err)
+	}
+	deepV := vault.New(deepDir)
+
+	t.Run("subfolder path still allowed", func(t *testing.T) {
+		content, err := HandleReadNote(deepV, "notes/sub/deep.md")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if content != testNoteDeepSubfolder {
+			t.Errorf("content = %q, want %q", content, testNoteDeepSubfolder)
+		}
+	})
+
+	t.Run("cleaned subfolder traversal resolves to the real target", func(t *testing.T) {
+		// "notes/sub/../deep.md" cleans to "notes/deep.md" — a different
+		// file than "notes/sub/deep.md". Asserting the top-level content
+		// (not the subfolder's, and not an error) proves the cleaned path
+		// is what actually gets read, rather than the call merely not
+		// erroring by coincidence.
+		content, err := HandleReadNote(deepV, "notes/sub/../deep.md")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if content != testNoteDeepTopLevel {
+			t.Errorf("content = %q, want %q (notes/deep.md, the cleaned target)", content, testNoteDeepTopLevel)
+		}
+		if content == testNoteDeepSubfolder {
+			t.Error("got the subfolder file's content; cleaned path was not actually used")
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -529,6 +589,29 @@ func TestHandleReadRaw(t *testing.T) {
 		_, err := HandleReadRaw(v, "../../etc/passwd")
 		if err == nil {
 			t.Error("expected error for dotdot in filename")
+		}
+	})
+
+	t.Run("backslash in filename rejected", func(t *testing.T) {
+		filename := `..\raw`
+		_, err := HandleReadRaw(v, filename)
+		wantErr := validateWikiSlug(filename)
+		if err == nil {
+			t.Fatal("expected error for backslash in filename")
+		}
+		if wantErr == nil || err.Error() != wantErr.Error() {
+			t.Errorf("error = %v, want validateWikiSlug's error %v", err, wantErr)
+		}
+	})
+
+	t.Run("empty filename rejected", func(t *testing.T) {
+		_, err := HandleReadRaw(v, "")
+		wantErr := validateWikiSlug("")
+		if err == nil {
+			t.Fatal("expected error for empty filename")
+		}
+		if wantErr == nil || err.Error() != wantErr.Error() {
+			t.Errorf("error = %v, want validateWikiSlug's error %v", err, wantErr)
 		}
 	})
 }
@@ -1913,33 +1996,111 @@ func TestIssue124_ReadSlugTraversalRejected(t *testing.T) {
 		t.Fatalf("writing test.db: %v", err)
 	}
 
+	// wantSlugErr pins the expected error to validateWikiSlug's own output,
+	// so these assertions fail if the handler stops calling the validator
+	// (e.g. the fix is reverted) even though no file happens to exist at
+	// the resolved path and an unrelated "not found" error would otherwise
+	// make the test pass regardless.
+	wantSlugErr := validateWikiSlug("../inbox")
+	if wantSlugErr == nil {
+		t.Fatal("validateWikiSlug(\"../inbox\") returned nil; test assumptions are stale")
+	}
+
 	t.Run("read_wiki ../inbox", func(t *testing.T) {
 		content, err := HandleReadWiki(v, "../inbox")
 		if err == nil {
-			t.Error("expected error for slug leaving wiki/")
+			t.Fatal("expected error for slug leaving wiki/")
 		}
 		if content != "" {
 			t.Errorf("expected no content, got %q", content)
+		}
+		if err.Error() != wantSlugErr.Error() {
+			t.Errorf("error = %q, want validateWikiSlug's error %q", err.Error(), wantSlugErr.Error())
+		}
+		if !strings.Contains(err.Error(), `"../inbox"`) {
+			t.Errorf("error %q does not name the rejected slug", err.Error())
 		}
 	})
 
 	t.Run("related_notes ../inbox", func(t *testing.T) {
 		results, err := HandleRelatedNotes(v, "../inbox")
 		if err == nil {
-			t.Error("expected error for slug leaving wiki/")
+			t.Fatal("expected error for slug leaving wiki/")
 		}
 		if len(results) != 0 {
 			t.Errorf("expected no results, got %+v", results)
 		}
+		if err.Error() != wantSlugErr.Error() {
+			t.Errorf("error = %q, want validateWikiSlug's error %q", err.Error(), wantSlugErr.Error())
+		}
+		if !strings.Contains(err.Error(), `"../inbox"`) {
+			t.Errorf("error %q does not name the rejected slug", err.Error())
+		}
 	})
 
 	t.Run("read_note notes/../test.db", func(t *testing.T) {
-		content, err := HandleReadNote(v, "notes/../test.db")
+		path := "notes/../test.db"
+		content, err := HandleReadNote(v, path)
 		if err == nil {
-			t.Error("expected error for path leaving notes/")
+			t.Fatal("expected error for path leaving notes/")
 		}
 		if content != "" {
 			t.Errorf("expected no content, got %q", content)
+		}
+		wantErr := fmt.Sprintf("path must start with notes/, got %q", path)
+		if err.Error() != wantErr {
+			t.Errorf("error = %q, want %q", err.Error(), wantErr)
+		}
+	})
+}
+
+// TestValidateWikiSlug exercises validateWikiSlug directly: empty slugs,
+// path separators (forward and backward slash), and ".." segments must all
+// be rejected with an error naming the offending slug; a plain, dotted, or
+// hyphenated/underscored slug must be accepted (issue #124).
+func TestValidateWikiSlug(t *testing.T) {
+	tests := []struct {
+		name string
+		slug string
+	}{
+		{"empty", ""},
+		{"forward slash", "a/b"},
+		{"backslash", `a\b`},
+		{"bare dotdot", ".."},
+		{"leading dotdot with slash", "../x"},
+		{"dotdot inside name", "a..b"},
+	}
+	for _, tt := range tests {
+		t.Run("rejects "+tt.name, func(t *testing.T) {
+			err := validateWikiSlug(tt.slug)
+			if err == nil {
+				t.Fatalf("validateWikiSlug(%q) = nil, want error", tt.slug)
+			}
+			wantQuoted := fmt.Sprintf("%q", tt.slug)
+			if !strings.Contains(err.Error(), wantQuoted) {
+				t.Errorf("error %q does not contain quoted slug %s", err.Error(), wantQuoted)
+			}
+		})
+	}
+
+	accepted := []string{"foo", "foo-bar_2", "foo.bar"}
+	for _, slug := range accepted {
+		t.Run("accepts "+slug, func(t *testing.T) {
+			if err := validateWikiSlug(slug); err != nil {
+				t.Errorf("validateWikiSlug(%q) = %v, want nil", slug, err)
+			}
+		})
+	}
+
+	t.Run("HandleReadWiki rejects empty slug", func(t *testing.T) {
+		v, _ := setupTestVault(t)
+		wantErr := validateWikiSlug("")
+		_, err := HandleReadWiki(v, "")
+		if err == nil {
+			t.Fatal("expected error for empty slug")
+		}
+		if wantErr == nil || err.Error() != wantErr.Error() {
+			t.Errorf("error = %v, want validateWikiSlug's error %v", err, wantErr)
 		}
 	})
 }
